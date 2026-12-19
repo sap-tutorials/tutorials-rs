@@ -1,0 +1,25 @@
+[package]
+name = "tutorials-catalog-html"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Parallel Rust HTML renderers and body-hash delta engine for SAP Developers concepts, topics, and channels"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+flate2.workspace = true
+pulldown-cmark.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true

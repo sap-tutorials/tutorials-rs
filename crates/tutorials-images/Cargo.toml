@@ -1,0 +1,32 @@
+[package]
+name = "tutorials-images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Async GitHub image fetcher (anonymous + GitHub App JWT) and raw-binary image backfill worker"
+
+[lints]
+workspace = true
+
+[dependencies]
+sap-btp-env.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+jsonwebtoken.workspace = true
+moka.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true

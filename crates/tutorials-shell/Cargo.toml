@@ -1,0 +1,19 @@
+[package]
+name = "tutorials-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "HTML chrome shell parsing, SEO/JSON-LD composition, and body/phase hashing for SAP Developers Tutorials"
+
+[lints]
+workspace = true
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

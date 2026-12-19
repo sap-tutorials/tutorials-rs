@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, DEV]
+  pull_request:
+    branches: [main, DEV]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tutorials-rs
+      - uses: actions/checkout@v4
+        with:
+          repository: sap-tutorials/sap-btp-rs
+          path: sap-btp-rs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tutorials-rs -> target
+      - name: Format check
+        working-directory: tutorials-rs
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        working-directory: tutorials-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        working-directory: tutorials-rs
+        run: cargo test --workspace
+
+  musl-release:
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tutorials-rs
+      - uses: actions/checkout@v4
+        with:
+          repository: sap-tutorials/sap-btp-rs
+          path: sap-btp-rs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tutorials-rs -> target
+      - name: Build static musl binary
+        working-directory: tutorials-rs
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs
+      - name: Verify static linkage
+        working-directory: tutorials-rs
+        run: |
+          file target/x86_64-unknown-linux-musl/release/tutorials-publisher-rs
+          ls -lh target/x86_64-unknown-linux-musl/release/tutorials-publisher-rs

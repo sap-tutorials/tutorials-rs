@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tutorials-shell",
+    "crates/tutorials-catalog-html",
+    "crates/tutorials-publish-db",
+    "crates/tutorials-images",
+    "bins/tutorials-publisher-rs",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+authors = ["Thomas Jung"]
+repository = "https://github.com/sap-tutorials/tutorials-rs"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+# Sibling SAP BTP Rust SDK crates (sap-tutorials/sap-btp-rs)
+sap-btp-env = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-env" }
+sap-btp-credstore = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-credstore" }
+sap-btp-observability = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-observability" }
+sap-hdbhelper-pool = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-hdbhelper-pool" }
+
+# Internal workspace crates
+tutorials-shell = { version = "0.1.0", path = "crates/tutorials-shell" }
+tutorials-catalog-html = { version = "0.1.0", path = "crates/tutorials-catalog-html" }
+tutorials-publish-db = { version = "0.1.0", path = "crates/tutorials-publish-db" }
+tutorials-images = { version = "0.1.0", path = "crates/tutorials-images" }
+
+# Async runtime & HTTP stack (aligned with sap-btp-rs)
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util", "timeout"] }
+http-body-util = "0.1"
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2", "gzip", "stream"] }
+
+# TLS & Crypto (pure Rust / ring — zero OpenSSL or CMake dependency)
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+sha2 = "0.11"
+base64 = "0.22"
+
+# Parallelism, caching, compression, markdown
+rayon = "1.10"
+flate2 = "1.1"
+moka = { version = "0.12", features = ["future"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
+
+# Serialization, errors, CLI, utilities
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+url = "2.5"
+regex = "1.11"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+async-trait = "0.1"
+futures = "0.3"
+
+# Observability
+tracing = "0.1"
+
+# Testing
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

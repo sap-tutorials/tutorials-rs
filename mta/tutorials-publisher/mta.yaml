@@ -1,0 +1,68 @@
+_schema-version: "3.3.0"
+ID: tutorials-publisher
+version: 0.1.0
+description: "Pure-Rust server-side publish & catalog render engine for SAP Developers Tutorials (cflinuxfs5 static musl binary)"
+
+parameters:
+  enable-parallel-deployments: true
+  hana-service-name: tutorials-hana
+  credstore-service-name: tutorials-credstore
+  cloud-logging-service-name: tutorials-cloud-logging
+
+modules:
+  - name: tutorials-publisher-rs
+    type: custom
+    path: ../..
+    parameters:
+      buildpack: binary_buildpack
+      stack: cflinuxfs5
+      memory: 256M
+      disk-quota: 256M
+      instances: 1
+      command: chmod +x ./tutorials-publisher-rs && exec ./tutorials-publisher-rs
+      health-check-type: http
+      health-check-http-endpoint: /health/ready
+      health-check-invocation-timeout: 5
+      readiness-health-check-type: http
+      readiness-health-check-http-endpoint: /health/ready
+      timeout: 60
+    properties:
+      RUST_LOG: "tutorials_publisher_rs=info,tutorials_publish_db=info,tutorials_catalog_html=info,sap_hdbhelper_pool=info"
+      LOG_FORMAT: json
+      CONTENT_NAMESPACE: com.sap.developers.ims
+      HANA_SERVICE_NAME: ${hana-service-name}
+      CREDSTORE_NAMESPACE: tutorials-ims
+    provides:
+      - name: publisher-api
+        properties:
+          srv-url: ${default-url}
+    build-parameters:
+      builder: custom
+      commands:
+        - 'bash -c "set -e; if command -v cargo-zigbuild >/dev/null 2>&1; then cargo zigbuild --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs; else cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs; fi"'
+        - mkdir -p dist
+        - cp target/x86_64-unknown-linux-musl/release/tutorials-publisher-rs dist/tutorials-publisher-rs
+        - printf 'web: ./tutorials-publisher-rs\n' > dist/Procfile
+        - chmod +x dist/tutorials-publisher-rs
+      build-result: dist
+    requires:
+      - name: tutorials-hana
+      - name: tutorials-credstore
+      - name: tutorials-cloud-logging
+
+resources:
+  - name: tutorials-hana
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${hana-service-name}
+
+  - name: tutorials-credstore
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${credstore-service-name}
+
+  - name: tutorials-cloud-logging
+    type: org.cloudfoundry.existing-service
+    optional: true
+    parameters:
+      service-name: ${cloud-logging-service-name}

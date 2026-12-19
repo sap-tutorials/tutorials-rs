@@ -1,0 +1,8 @@
+/target
+/dist
+/mta_archives
+default-env.json
+.env
+*.mtar
+.DS_Store
+Thumbs.db

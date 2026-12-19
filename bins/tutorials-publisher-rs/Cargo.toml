@@ -1,0 +1,37 @@
+[package]
+name = "tutorials-publisher-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Standalone pure-Rust server-side publish & catalog render HTTP engine for SAP Developers Tutorials"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+tutorials-catalog-html.workspace = true
+tutorials-publish-db.workspace = true
+tutorials-images.workspace = true
+sap-btp-env.workspace = true
+sap-btp-credstore.workspace = true
+sap-btp-observability.workspace = true
+sap-hdbhelper-pool.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
+wiremock.workspace = true

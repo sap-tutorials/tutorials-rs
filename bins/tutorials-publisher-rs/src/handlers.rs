@@ -1,0 +1,800 @@
+//! HTTP handlers implementing the `/content/publish/*`, `/content/images/backfill`,
+//! and `/health/ready` endpoints with drop-in parity to `tutorials-ims`.
+
+use crate::auth::{ApiKeyVerifier, AuthCheck};
+use crate::binary_batch::{BINARY_BATCH_CONTENT_TYPE, decode_binary_batch};
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
+use tutorials_catalog_html::{render_channels_batch, render_concepts_batch, render_topics_batch};
+use tutorials_images::{
+    BackfillConfig, BackfillSummary, BackfillWorker, GitHubAuth, ImageRef, MAX_IMAGE_BYTES,
+    extract_img_cdn_urls,
+};
+use tutorials_publish_db::{
+    AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, PublishDbError,
+    PublishStore, TutorialMetadataInput,
+};
+use tutorials_shell::{compute_phase_token, shell_hash};
+
+/// Batch size when flushing server-rendered concept/topic/channel BLOBs into the open session.
+const RENDER_FLUSH_BATCH_SIZE: usize = 50;
+
+/// Shared application state for the Axum router.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<dyn PublishStore>,
+    pub auth: ApiKeyVerifier,
+    pub concept_phase_delta: bool,
+    pub edge_invalidate_urls: Vec<String>,
+    pub http_client: reqwest::Client,
+    pub image_ingest_base_url: String,
+    pub github_auth: GitHubAuth,
+    pub append_max_body_bytes: usize,
+}
+
+fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+fn db_error_response(err: PublishDbError) -> Response {
+    let status =
+        StatusCode::from_u16(err.http_status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json_error(status, err.to_string())
+}
+
+async fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let header_val = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    match state.auth.verify_bearer(header_val).await {
+        AuthCheck::Authorized => Ok(()),
+        AuthCheck::NotConfigured => Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Content API not configured",
+        )),
+        AuthCheck::Unauthorized => Err(json_error(StatusCode::UNAUTHORIZED, "Unauthorized")),
+    }
+}
+
+/// `GET /health/ready` — verifies HANA pool / store readiness.
+pub async fn health_ready(State(state): State<AppState>) -> Response {
+    match state.store.health_check().await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "service": "tutorials-publisher-rs",
+                "namespace": state.store.config().namespace,
+            })),
+        )
+            .into_response(),
+        Err(err) => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("readiness check failed: {err}"),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeginRequest {
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub hugo_version: Option<String>,
+    #[serde(default)]
+    pub expected_slug_count: usize,
+}
+
+/// `POST /content/publish/begin`
+pub async fn begin_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BeginRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    let initiator = headers
+        .get("x-initiator")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("publish-script")
+        .to_owned();
+
+    let input = BeginSessionInput {
+        trigger: body.trigger.unwrap_or_else(|| "unknown".into()),
+        hugo_version: body.hugo_version,
+        expected_slug_count: body.expected_slug_count,
+        initiator,
+    };
+    match state.store.begin_session(input).await {
+        Ok(out) => (StatusCode::CREATED, Json(out)).into_response(),
+        Err(err) => db_error_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonAppendRequest {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    files: HashMap<String, String>,
+    #[serde(default)]
+    metadata: HashMap<String, Value>,
+    #[serde(default)]
+    body_texts: HashMap<String, String>,
+    #[serde(default)]
+    branch_specs: HashMap<String, Value>,
+    #[serde(default)]
+    sources: HashMap<String, String>,
+    #[serde(default)]
+    source_commits: HashMap<String, String>,
+    #[serde(default)]
+    source_repos: HashMap<String, String>,
+}
+
+fn parse_metadata_map(raw: HashMap<String, Value>) -> Vec<TutorialMetadataInput> {
+    let mut out = Vec::with_capacity(raw.len());
+    for (slug, mut val) in raw {
+        if let Some(obj) = val.as_object_mut() {
+            obj.entry("slug".to_owned())
+                .or_insert_with(|| Value::String(slug.clone()));
+            obj.entry("title".to_owned())
+                .or_insert_with(|| Value::String(slug.clone()));
+        }
+        if let Ok(parsed) = serde_json::from_value::<TutorialMetadataInput>(val) {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
+/// `POST /content/publish/append`
+///
+/// Accepts both:
+/// - `application/json` (drop-in compatibility with `scripts/publish-content.ts`)
+/// - `application/x-tutorials-batch-bin` (`TPB1` zero-base64 binary framing)
+pub async fn append_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.len() > state.append_max_body_bytes {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Append payload exceeds limit",
+        );
+    }
+
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json");
+
+    let input = if content_type.starts_with(BINARY_BATCH_CONTENT_TYPE) {
+        let decoded = match decode_binary_batch(&body) {
+            Ok(d) => d,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        };
+        if decoded.session_id.trim().is_empty() {
+            return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+        }
+        let files = decoded
+            .entries
+            .into_iter()
+            .map(|e| FileEntry {
+                slug: e.slug,
+                gzipped_html: e.gzipped_html,
+                gzipped_source: e.gzipped_source,
+                source_commit: e.source_commit,
+                source_repo: e.source_repo,
+                body_hash: e.body_hash,
+            })
+            .collect();
+        AppendBatchInput {
+            session_id: decoded.session_id,
+            files,
+            metadata: parse_metadata_map(decoded.metadata),
+            body_texts: decoded.body_texts,
+            branch_specs: decoded.branch_specs,
+            is_server_render: false,
+        }
+    } else {
+        let req: JsonAppendRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, format!("Invalid JSON: {err}")),
+        };
+        if req.session_id.trim().is_empty() {
+            return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+        }
+        let mut files = Vec::with_capacity(req.files.len());
+        for (slug, b64_html) in req.files {
+            let gzipped_html = match BASE64.decode(b64_html.trim()) {
+                Ok(b) => b,
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid base64 HTML for slug '{slug}': {err}"),
+                    );
+                }
+            };
+            let gzipped_source = match req.sources.get(&slug) {
+                Some(b64_src) => match BASE64.decode(b64_src.trim()) {
+                    Ok(b) => Some(b),
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("Invalid base64 source for slug '{slug}': {err}"),
+                        );
+                    }
+                },
+                None => None,
+            };
+            files.push(FileEntry {
+                source_commit: req.source_commits.get(&slug).cloned(),
+                source_repo: req.source_repos.get(&slug).cloned(),
+                slug,
+                gzipped_html,
+                gzipped_source,
+                body_hash: None,
+            });
+        }
+        AppendBatchInput {
+            session_id: req.session_id,
+            files,
+            metadata: parse_metadata_map(req.metadata),
+            body_texts: req.body_texts,
+            branch_specs: req.branch_specs,
+            is_server_render: false,
+        }
+    };
+
+    match state.store.append_batch(input).await {
+        Ok(out) => (StatusCode::ACCEPTED, Json(out)).into_response(),
+        Err(err) => db_error_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOnlyRequest {
+    #[serde(default)]
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderConceptsResponse {
+    concepts_seen: usize,
+    concepts_changed: usize,
+    concepts_skipped: usize,
+    concepts_errored: usize,
+    concepts_recomposed: usize,
+    phase_skipped: bool,
+    concept_phase_token: Option<String>,
+    duration_ms: u64,
+}
+
+async fn flush_rendered_blobs(
+    store: &Arc<dyn PublishStore>,
+    session_id: &str,
+    blobs: Vec<tutorials_catalog_html::RenderedBlob>,
+) -> Result<(), PublishDbError> {
+    for chunk in blobs.chunks(RENDER_FLUSH_BATCH_SIZE) {
+        let files = chunk
+            .iter()
+            .map(|b| FileEntry {
+                slug: b.key.clone(),
+                gzipped_html: b.gzipped_html.clone(),
+                gzipped_source: None,
+                source_commit: None,
+                source_repo: None,
+                body_hash: Some(b.body_hash.clone()),
+            })
+            .collect();
+        store
+            .append_batch(AppendBatchInput {
+                session_id: session_id.to_owned(),
+                files,
+                metadata: vec![],
+                body_texts: HashMap::new(),
+                branch_specs: HashMap::new(),
+                is_server_render: true,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+async fn load_effective_shell(
+    store: &Arc<dyn PublishStore>,
+    session_id: &str,
+) -> Result<Option<tutorials_shell::ParsedShell>, PublishDbError> {
+    if let Some((_, session_shell)) = store.load_session_shell(session_id).await? {
+        return Ok(Some(session_shell));
+    }
+    Ok(store.load_active_shell().await?.map(|(_, s)| s))
+}
+
+/// `POST /content/publish/render-concepts`
+///
+/// Parallel `rayon` concept renderer with Level-1 phase-token skip AND Level-2
+/// per-concept `bodyHash` delta skip (#2802 Finding 1, #3138).
+pub async fn render_concepts_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SessionOnlyRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.session_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+    }
+
+    let started = Instant::now();
+    let shell = match load_effective_shell(&state.store, &body.session_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "render-concepts: shell unavailable — __shell__ sidecar not yet published",
+            );
+        }
+        Err(err) => return db_error_response(err),
+    };
+
+    let prior_tokens = state
+        .store
+        .load_prior_manifest_tokens()
+        .await
+        .unwrap_or_default();
+    let current_shell_hash = shell_hash(&shell);
+    let shell_unchanged =
+        prior_tokens.prior_shell_hash.as_deref() == Some(current_shell_hash.as_str());
+    let carry_forward_active = !state.store.config().delta_skip_carry_forward;
+
+    // Level-1 phase-token skip (fail-open on digest error).
+    let resolved_phase_token = match state.store.compute_concept_input_digest().await {
+        Ok(digest) => Some(compute_phase_token(&digest, &shell)),
+        Err(err) => {
+            warn!(error = %err, "concept input digest failed (fail-open to full render)");
+            None
+        }
+    };
+
+    if state.concept_phase_delta
+        && carry_forward_active
+        && let (Some(prior_tok), Some(curr_tok)) = (
+            prior_tokens.concept_phase_token.as_deref(),
+            resolved_phase_token.as_deref(),
+        )
+        && prior_tok == curr_tok
+    {
+        return (
+            StatusCode::OK,
+            Json(RenderConceptsResponse {
+                concepts_seen: 0,
+                concepts_changed: 0,
+                concepts_skipped: 0,
+                concepts_errored: 0,
+                concepts_recomposed: 0,
+                phase_skipped: true,
+                concept_phase_token: resolved_phase_token,
+                duration_ms: started.elapsed().as_millis() as u64,
+            }),
+        )
+            .into_response();
+    }
+
+    let prior_hashes = match state.store.load_prior_hashes("concept-").await {
+        Ok(h) => h,
+        Err(err) => return db_error_response(err),
+    };
+    let concepts = match state.store.load_published_concepts().await {
+        Ok(c) => c,
+        Err(err) => return db_error_response(err),
+    };
+
+    // Run CPU-bound parallel rayon render off the Tokio async worker pool.
+    let render_result = tokio::task::spawn_blocking(move || {
+        render_concepts_batch(&concepts, &shell, &prior_hashes, shell_unchanged)
+    })
+    .await;
+
+    let outcome = match render_result {
+        Ok(Ok(o)) => o,
+        Ok(Err(err)) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("concept render task panicked: {err}"),
+            );
+        }
+    };
+
+    if let Err(err) = flush_rendered_blobs(&state.store, &body.session_id, outcome.blobs).await {
+        return db_error_response(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(RenderConceptsResponse {
+            concepts_seen: outcome.seen,
+            concepts_changed: outcome.changed,
+            concepts_skipped: outcome.skipped,
+            concepts_errored: outcome.errored,
+            concepts_recomposed: outcome.recomposed,
+            phase_skipped: false,
+            concept_phase_token: resolved_phase_token,
+            duration_ms: started.elapsed().as_millis() as u64,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderTopicsResponse {
+    topics_seen: usize,
+    topics_changed: usize,
+    topics_skipped: usize,
+    topics_errored: usize,
+    duration_ms: u64,
+}
+
+/// `POST /content/publish/render-topics`
+pub async fn render_topics_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SessionOnlyRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.session_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+    }
+
+    let started = Instant::now();
+    let shell = match load_effective_shell(&state.store, &body.session_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "render-topics: shell unavailable — __shell__ sidecar not yet published",
+            );
+        }
+        Err(err) => return db_error_response(err),
+    };
+    let prior_tokens = state
+        .store
+        .load_prior_manifest_tokens()
+        .await
+        .unwrap_or_default();
+    let shell_unchanged =
+        prior_tokens.prior_shell_hash.as_deref() == Some(shell_hash(&shell).as_str());
+
+    let prior_hashes = match state.store.load_prior_hashes("topic-").await {
+        Ok(h) => h,
+        Err(err) => return db_error_response(err),
+    };
+    let topics = match state.store.load_live_topics().await {
+        Ok(t) => t,
+        Err(err) => return db_error_response(err),
+    };
+
+    let render_result = tokio::task::spawn_blocking(move || {
+        render_topics_batch(&topics, &shell, &prior_hashes, shell_unchanged)
+    })
+    .await;
+
+    let outcome = match render_result {
+        Ok(Ok(o)) => o,
+        Ok(Err(err)) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("topic render task panicked: {err}"),
+            );
+        }
+    };
+
+    if let Err(err) = flush_rendered_blobs(&state.store, &body.session_id, outcome.blobs).await {
+        return db_error_response(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(RenderTopicsResponse {
+            topics_seen: outcome.seen,
+            topics_changed: outcome.changed,
+            topics_skipped: outcome.skipped,
+            topics_errored: outcome.errored,
+            duration_ms: started.elapsed().as_millis() as u64,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderChannelsResponse {
+    channels_seen: usize,
+    channels_changed: usize,
+    channels_skipped: usize,
+    channels_errored: usize,
+    duration_ms: u64,
+}
+
+/// `POST /content/publish/render-channels`
+pub async fn render_channels_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SessionOnlyRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.session_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+    }
+
+    let started = Instant::now();
+    let shell = match load_effective_shell(&state.store, &body.session_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "render-channels: shell unavailable — __shell__ sidecar not yet published",
+            );
+        }
+        Err(err) => return db_error_response(err),
+    };
+    let prior_tokens = state
+        .store
+        .load_prior_manifest_tokens()
+        .await
+        .unwrap_or_default();
+    let shell_unchanged =
+        prior_tokens.prior_shell_hash.as_deref() == Some(shell_hash(&shell).as_str());
+
+    let prior_hashes = match state.store.load_prior_hashes("channel-").await {
+        Ok(h) => h,
+        Err(err) => return db_error_response(err),
+    };
+    let channels = match state.store.load_published_channels().await {
+        Ok(c) => c,
+        Err(err) => return db_error_response(err),
+    };
+
+    let render_result = tokio::task::spawn_blocking(move || {
+        render_channels_batch(&channels, &shell, &prior_hashes, shell_unchanged)
+    })
+    .await;
+
+    let outcome = match render_result {
+        Ok(Ok(o)) => o,
+        Ok(Err(err)) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("channel render task panicked: {err}"),
+            );
+        }
+    };
+
+    if let Err(err) = flush_rendered_blobs(&state.store, &body.session_id, outcome.blobs).await {
+        return db_error_response(err);
+    }
+
+    (
+        StatusCode::OK,
+        Json(RenderChannelsResponse {
+            channels_seen: outcome.seen,
+            channels_changed: outcome.changed,
+            channels_skipped: outcome.skipped,
+            channels_errored: outcome.errored,
+            duration_ms: started.elapsed().as_millis() as u64,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRequest {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub allow_revert_slugs: Vec<String>,
+    #[serde(default)]
+    pub pipeline_token: Option<String>,
+    #[serde(default)]
+    pub concept_phase_token: Option<String>,
+}
+
+/// `POST /content/publish/commit`
+pub async fn commit_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CommitRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.session_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+    }
+
+    let input = CommitSessionInput {
+        session_id: body.session_id,
+        allow_revert_slugs: body.allow_revert_slugs,
+        pipeline_token: body.pipeline_token,
+        concept_phase_token: body.concept_phase_token,
+    };
+
+    let out = match state.store.commit_session(input).await {
+        Ok(o) => o,
+        Err(err) => return db_error_response(err),
+    };
+
+    if !out.already_active && !state.edge_invalidate_urls.is_empty() {
+        let client = state.http_client.clone();
+        let urls = state.edge_invalidate_urls.clone();
+        let version = out.version;
+        tokio::spawn(async move {
+            for url in urls {
+                match client
+                    .post(&url)
+                    .timeout(Duration::from_secs(3))
+                    .json(&json!({ "version": version }))
+                    .send()
+                    .await
+                {
+                    Ok(resp) => {
+                        info!(url = %url, status = %resp.status(), version, "notified cap-edge-rs invalidation");
+                    }
+                    Err(err) => {
+                        warn!(url = %url, error = %err, "fail-open edge invalidation notification failed");
+                    }
+                }
+            }
+        });
+    }
+
+    if out.already_active {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "version": out.version,
+                "fileCount": out.file_count,
+                "totalSizeBytes": out.total_size_bytes,
+                "durationMs": out.duration_ms,
+                "freshSlugs": [],
+                "alreadyActive": true,
+            })),
+        )
+            .into_response();
+    }
+
+    (StatusCode::OK, Json(out)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbortRequest {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /content/publish/abort`
+pub async fn abort_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AbortRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    if body.session_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "sessionId is required");
+    }
+    match state
+        .store
+        .abort_session(&body.session_id, body.reason.as_deref())
+        .await
+    {
+        Ok(()) => (StatusCode::OK, Json(json!({ "aborted": true }))).into_response(),
+        Err(err) => db_error_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBackfillRequest {
+    #[serde(default)]
+    pub items: Vec<ImageRef>,
+    #[serde(default)]
+    pub html_by_slug: HashMap<String, String>,
+    #[serde(default)]
+    pub target_ingest_base_url: Option<String>,
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `POST /content/images/backfill` — concurrent Rust GitHub→ingest image backfill.
+pub async fn backfill_images_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ImageBackfillRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+
+    let Some(api_key) = state.auth.resolve_key().await else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Content API not configured",
+        );
+    };
+
+    let target_url = body
+        .target_ingest_base_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.image_ingest_base_url.clone());
+
+    if target_url.trim().is_empty() && !body.dry_run {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "targetIngestBaseUrl or IMAGE_INGEST_BASE_URL is required",
+        );
+    }
+
+    let mut items = body.items;
+    for (slug, html) in body.html_by_slug {
+        items.extend(extract_img_cdn_urls(&html, &slug));
+    }
+
+    let config = BackfillConfig {
+        target_ingest_base_url: target_url,
+        api_key,
+        concurrency: body.concurrency.unwrap_or(12),
+        force: body.force,
+        dry_run: body.dry_run,
+        request_timeout_secs: 30,
+        max_image_bytes: MAX_IMAGE_BYTES,
+    };
+
+    let worker = match BackfillWorker::new(config, state.github_auth.clone()) {
+        Ok(w) => w,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+
+    let summary: BackfillSummary = worker.backfill(items).await;
+    (StatusCode::OK, Json(summary)).into_response()
+}

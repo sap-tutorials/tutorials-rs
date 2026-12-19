@@ -1,0 +1,28 @@
+[package]
+name = "tutorials-publish-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Set-based HANA publish session persistence, zero-copy carry-forward/dual-write, and catalog queries"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+tutorials-catalog-html.workspace = true
+sap-hdbhelper-pool.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
