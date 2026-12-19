@@ -1,0 +1,21 @@
+[package]
+name = "tutorials-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WASM-ready pure-Rust v2/v1 SAP tutorial parser, directive expander, branch/option engine, HTML sanitizer, and 12-rule linter"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-rules-vr.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+yaml-rust2.workspace = true

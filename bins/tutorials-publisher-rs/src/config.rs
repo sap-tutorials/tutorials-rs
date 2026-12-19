@@ -75,6 +75,18 @@ pub struct PublisherArgs {
     #[arg(long, env = "TUTORIALS_GITHUB_TOKEN")]
     pub github_token: Option<String>,
 
+    /// Optional GitHub webhook HMAC secret (`X-Hub-Signature-256`) for `/content/webhook/tutorial-updated`.
+    #[arg(long, env = "GITHUB_WEBHOOK_SECRET")]
+    pub github_webhook_secret: Option<String>,
+
+    /// Base URL for raw GitHub tutorial source fetches (defaults to `https://raw.githubusercontent.com`).
+    #[arg(
+        long,
+        env = "GITHUB_RAW_BASE_URL",
+        default_value = "https://raw.githubusercontent.com"
+    )]
+    pub github_raw_base_url: String,
+
     /// Maximum HTTP body size in MiB for `/content/publish/append`.
     #[arg(long, env = "APPEND_MAX_BODY_MIB", default_value_t = 100)]
     pub append_max_body_mib: usize,

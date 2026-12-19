@@ -25,6 +25,12 @@ Pure-Rust domain services and shared crates for the SAP Developers Tutorials pla
 ### Track 5 — Standalone Parallel CDS Syntax Highlighter (`tutorials-highlight-cds`, #3534)
 - **`bins/tutorials-highlight-cds`** — Zero-C, pure-Rust parallel `rayon` SAP CAP CDS syntax highlighter CLI replacing `scripts/highlight-cds.ts` (Shiki WASM): emits dual-theme `--shiki-light` / `--shiki-dark` CSS-variable spans compatible with `sap-fundamental.src.css`, enforces exact `#1657` / `#2228` div-balance parity (including collapsible `data-collapsed=true` blocks and `diff-*` Chroma preservation), and preserves the `#1657` markup-drift exit-1 guard.
 
+### Track 1B — Shared Rust v2 Tutorial Parser, Linter & Webhook Pipeline (`tutorials-parser`, #3529)
+- **`crates/tutorials-parser`** *(WASM-ready, 0 OS deps)* — Pure-Rust port of `scripts/parsers/` (~11.3k LOC TS): YAML frontmatter cleanup/normalization (`testedWith`, `communityThreadUrl`, `level`, `You will learn`, `Prerequisites`), `{{var:NAME}}` & `placeholders: "auto"` wrapping, all 12 inline + 11 block v2 directives (`:ui`, `:menu`, `:kbd`, `:icon` w/ 703-entry UI5 allowlist, `:ask`, `:spoiler`, `:tutorial`, `:mission`, `:group`, `:note`, `:help`, `:api`, `:since`, `:::details`/`troubleshoot`/`hint`/`solution`/`result`/`figure`/`walkthrough`/`qa-only`, `::requires`/`diagram`/`cast`/`compare`), `[OPTION BEGIN]` OS & synced tabs, `[BRANCH_BEGIN]` + recursive-descent condition DSL + `BranchSpecs`, v2 `{time=... optional}` + v1 accordions, allowlist HTML/iframe sanitizer, and all 12 offline lint rules.
+- **`crates/tutorials-webhook`** — Constant-time `X-Hub-Signature-256` HMAC-SHA-256 verifier, `tutorial-updated` `repository_dispatch` & GitHub `push` changed/deleted-slug classifier (1..=20 targeted vs >20 full rebuild + `_snippets/*.md`), and async `raw.githubusercontent.com` `.md` + `rules.vr` batch fetcher.
+- **`bins/tutorials-lint-cli`** — Standalone **2.9 MB** parallel `rayon` CLI replacing `tsx scripts/lint-tutorial-markdown.ts` (`--dir`, `--channel prod|qa`, `--strict`, `--errors-only`, `lint-report.json`).
+- **`bins/tutorials-publisher-rs` (`POST /content/webhook/tutorial-updated`)** — Server-side GitHub webhook/dispatch endpoint authenticating via HMAC-SHA-256 or Bearer `CONTENT_API_KEY`, concurrently fetching changed tutorials, composing v2 markdown + `rules.vr`, and linting in milliseconds.
+
 ## Development
 
 ```bash

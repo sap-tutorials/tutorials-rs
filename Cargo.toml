@@ -10,10 +10,13 @@ members = [
     "crates/tutorials-naming",
     "crates/tutorials-rules-vr",
     "crates/tutorials-sage-db",
+    "crates/tutorials-parser",
+    "crates/tutorials-webhook",
     "bins/tutorials-publisher-rs",
     "bins/tutorials-mcp-rs",
     "bins/tutorials-sage-rs",
     "bins/tutorials-highlight-cds",
+    "bins/tutorials-lint-cli",
 ]
 
 [workspace.package]
@@ -49,6 +52,8 @@ tutorials-mcp-db = { version = "0.1.0", path = "crates/tutorials-mcp-db" }
 tutorials-naming = { version = "0.1.0", path = "crates/tutorials-naming" }
 tutorials-rules-vr = { version = "0.1.0", path = "crates/tutorials-rules-vr" }
 tutorials-sage-db = { version = "0.1.0", path = "crates/tutorials-sage-db" }
+tutorials-parser = { version = "0.1.0", path = "crates/tutorials-parser" }
+tutorials-webhook = { version = "0.1.0", path = "crates/tutorials-webhook" }
 
 # Async runtime & HTTP stack (aligned with sap-btp-rs)
 tokio = { version = "1", features = ["full"] }
@@ -74,6 +79,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["simd
 # Serialization, errors, CLI, utilities
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+yaml-rust2 = "0.10"
 thiserror = "2.0"
 url = "2.5"
 regex = "1.11"

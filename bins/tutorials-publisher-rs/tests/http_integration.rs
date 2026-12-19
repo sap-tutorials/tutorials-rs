@@ -52,6 +52,8 @@ fn test_state(
         http_client: reqwest::Client::new(),
         image_ingest_base_url: String::new(),
         github_auth: GitHubAuth::Anonymous,
+        webhook_secret: None,
+        github_raw_base_url: "https://raw.githubusercontent.com".into(),
         append_max_body_bytes: 100 * 1024 * 1024,
     }
 }
@@ -557,4 +559,69 @@ async fn backfill_images_endpoint_extracts_from_html_and_uploads_binary() {
     assert_eq!(res["total"], 1);
     assert_eq!(res["stored"], 1);
     assert_eq!(res["failed"], 0);
+}
+
+#[tokio::test]
+async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
+    sap_btp_env::ensure_rustls_ring_provider();
+    let mock = MockServer::start().await;
+
+    let sample_md = "---\ntitle: Webhook CAP Tutorial\ndescription: Fast server-side parse\nparser: v2\ntags:\n  - tutorial>beginner\n---\n\n### Initialize project {time=5m}\n\nClick :ui[Create]{type=button} and press :kbd[Mod+S].\n\n[BRANCH_BEGIN group=\"db\" key=\"hana\" label=\"HANA Cloud\" condition=\"profile.db == 'hana'\"]\n### Configure HANA Cloud\n\nBind HANA.\n[BRANCH_END]\n\n### Verify\n\nDone!\n[VALIDATE_1]\n";
+    let sample_vr = "[VALIDATE_1]\n###Rule\nsingle-choice\n###Question\nReady?\n###Match\n[x] Yes\n[ ] No\n[VALIDATE_1]\n";
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/btp-foundation/main/tutorials/cap-webhook/cap-webhook.md",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(sample_md))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/btp-foundation/main/tutorials/cap-webhook/rules.vr",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(sample_vr))
+        .mount(&mock)
+        .await;
+
+    let store = Arc::new(InMemoryPublishStore::new(PublishConfig::default()));
+    let mut state = test_state(store, Some(TEST_API_KEY), vec![]);
+    state.webhook_secret = Some(SecretString::new("whsec_test_123"));
+    state.github_raw_base_url = mock.uri();
+    let router = build_router(state);
+
+    let payload = serde_json::to_vec(&json!({
+        "event_type": "tutorial-updated",
+        "client_payload": {
+            "repository": "sap-tutorials/btp-foundation",
+            "ref": "refs/heads/main",
+            "sha": "abc12345",
+            "actor": "jung-thomas",
+            "environment": "prod",
+            "slug": "cap-webhook"
+        }
+    }))
+    .unwrap();
+    let sig = tutorials_webhook::compute_github_signature_256("whsec_test_123", &payload);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/content/webhook/tutorial-updated")
+        .header("content-type", "application/json")
+        .header("x-hub-signature-256", sig)
+        .body(Body::from(payload))
+        .unwrap();
+
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(val["mode"], "slug-targeted");
+    assert_eq!(val["processed"].as_array().unwrap().len(), 1);
+    assert_eq!(val["processed"][0]["slug"], "cap-webhook");
+    assert_eq!(val["processed"][0]["title"], "Webhook CAP Tutorial");
+    assert_eq!(val["processed"][0]["stepCount"], 2);
+    assert_eq!(val["processed"][0]["hasBranchSpecs"], true);
+    assert_eq!(val["processed"][0]["hasRulesVr"], true);
+    assert!(val["failed"].as_array().unwrap().is_empty());
 }

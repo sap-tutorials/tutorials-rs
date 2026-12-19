@@ -38,6 +38,10 @@ pub fn build_router(state: AppState) -> Router {
             "/content/images/backfill",
             post(handlers::backfill_images_handler),
         )
+        .route(
+            "/content/webhook/tutorial-updated",
+            post(handlers::webhook_tutorial_updated_handler),
+        )
         .layer(axum::middleware::from_fn(correlation_id_middleware))
         .with_state(state)
 }

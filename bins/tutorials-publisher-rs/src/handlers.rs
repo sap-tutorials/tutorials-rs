@@ -18,14 +18,19 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use tutorials_catalog_html::{render_channels_batch, render_concepts_batch, render_topics_batch};
 use tutorials_images::{
-    BackfillConfig, BackfillSummary, BackfillWorker, GitHubAuth, ImageRef, MAX_IMAGE_BYTES,
-    extract_img_cdn_urls,
+    BackfillConfig, BackfillSummary, BackfillWorker, GitHubAuth, GitHubTokenProvider, ImageRef,
+    MAX_IMAGE_BYTES, extract_img_cdn_urls,
 };
+use tutorials_parser::{Channel, ComposeOptions, compose_tutorial, lint_tutorial_markdown};
 use tutorials_publish_db::{
     AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, PublishDbError,
     PublishStore, TutorialMetadataInput,
 };
 use tutorials_shell::{compute_phase_token, shell_hash};
+use tutorials_webhook::{
+    GitHubSourceFetcher, RebuildScope, parse_github_push_webhook, parse_repository_dispatch,
+    verify_github_signature_256,
+};
 
 /// Batch size when flushing server-rendered concept/topic/channel BLOBs into the open session.
 const RENDER_FLUSH_BATCH_SIZE: usize = 50;
@@ -40,6 +45,8 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub image_ingest_base_url: String,
     pub github_auth: GitHubAuth,
+    pub webhook_secret: Option<sap_btp_env::SecretString>,
+    pub github_raw_base_url: String,
     pub append_max_body_bytes: usize,
 }
 
@@ -797,4 +804,154 @@ pub async fn backfill_images_handler(
 
     let summary: BackfillSummary = worker.backfill(items).await;
     (StatusCode::OK, Json(summary)).into_response()
+}
+
+/// `POST /content/webhook/tutorial-updated` (#3529) — server-side GitHub webhook /
+/// `repository_dispatch` ingestion for single-slug and delta rebuilds.
+///
+/// Accepts EITHER `X-Hub-Signature-256` HMAC-SHA-256 (when `GITHUB_WEBHOOK_SECRET` is configured)
+/// OR `Authorization: Bearer <CONTENT_API_KEY>`.
+pub async fn webhook_tutorial_updated_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let sig_header = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok());
+    let hmac_ok = state
+        .webhook_secret
+        .as_ref()
+        .is_some_and(|secret| verify_github_signature_256(secret.expose(), &body, sig_header));
+
+    if !hmac_ok && let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+
+    let started = Instant::now();
+    let gh_event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("repository_dispatch");
+
+    let event = if gh_event.eq_ignore_ascii_case("push") {
+        parse_github_push_webhook(&body)
+    } else {
+        parse_repository_dispatch(&body)
+    };
+    let event = match event {
+        Ok(e) => e,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+    };
+
+    let slugs = match event.scope {
+        RebuildScope::Full => {
+            return (
+                StatusCode::ACCEPTED,
+                Json(json!({
+                    "mode": "full-deferred",
+                    "repository": event.repository,
+                    "branch": event.branch,
+                    "sha": event.sha,
+                    "environment": event.environment,
+                    "deletedSlugs": event.deleted_slugs,
+                    "snippetFiles": event.snippet_files,
+                    "durationMs": started.elapsed().as_millis() as u64,
+                })),
+            )
+                .into_response();
+        }
+        RebuildScope::SlugTargeted(s) => s,
+    };
+
+    let token_provider = match GitHubTokenProvider::new(state.github_auth.clone()) {
+        Ok(p) => Arc::new(p),
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let fetcher = match GitHubSourceFetcher::with_raw_base_url(
+        token_provider,
+        state.github_raw_base_url.clone(),
+    ) {
+        Ok(f) => f,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+
+    let channel = if event.environment == "qa" {
+        Channel::Qa
+    } else {
+        Channel::Prod
+    };
+
+    let fetched = fetcher
+        .fetch_batch(&event.repository, &event.branch, &slugs, true, 6)
+        .await;
+
+    let mut processed = Vec::new();
+    let mut failed = Vec::new();
+
+    for item in fetched {
+        match item {
+            Ok(src) => {
+                let compose_opts = ComposeOptions {
+                    slug: src.slug.clone(),
+                    channel,
+                    repo_name: Some(src.repository.clone()),
+                    branch: Some(src.branch.clone()),
+                    allow_preview_data_urls: false,
+                };
+                let lint_findings = lint_tutorial_markdown(
+                    &src.slug,
+                    &format!("tutorials/{}/{}.md", src.slug, src.slug),
+                    &src.markdown,
+                    channel,
+                );
+                match compose_tutorial(&src.markdown, src.rules_vr.as_deref(), &compose_opts) {
+                    Ok(composed) => {
+                        processed.push(json!({
+                            "slug": composed.slug,
+                            "title": composed.frontmatter.title,
+                            "parserVersion": composed.parser_version,
+                            "stepCount": composed.steps.len(),
+                            "markdownSha256": src.markdown_sha256,
+                            "hasBranchSpecs": composed.branch_specs.is_some(),
+                            "hasRulesVr": composed.rules_vr.is_some(),
+                            "warnings": composed.warnings,
+                            "lintFindingCount": lint_findings.len(),
+                        }));
+                    }
+                    Err(err) => {
+                        failed.push(json!({
+                            "slug": src.slug,
+                            "stage": "parse",
+                            "error": err.to_string(),
+                        }));
+                    }
+                }
+            }
+            Err((slug, err)) => {
+                failed.push(json!({
+                    "slug": slug,
+                    "stage": "fetch",
+                    "error": err.to_string(),
+                }));
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "mode": "slug-targeted",
+            "repository": event.repository,
+            "branch": event.branch,
+            "sha": event.sha,
+            "environment": event.environment,
+            "processed": processed,
+            "failed": failed,
+            "deletedSlugs": event.deleted_slugs,
+            "snippetFiles": event.snippet_files,
+            "durationMs": started.elapsed().as_millis() as u64,
+        })),
+    )
+        .into_response()
 }

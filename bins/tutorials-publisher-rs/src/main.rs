@@ -88,6 +88,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
+    let webhook_secret = args
+        .github_webhook_secret
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(SecretString::new);
+
     let state = AppState {
         store,
         auth,
@@ -96,6 +102,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         http_client,
         image_ingest_base_url: args.image_ingest_base_url.clone(),
         github_auth,
+        webhook_secret,
+        github_raw_base_url: args.github_raw_base_url.clone(),
         append_max_body_bytes: args.append_max_body_mib * 1024 * 1024,
     };
 

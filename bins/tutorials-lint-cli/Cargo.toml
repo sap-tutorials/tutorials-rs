@@ -1,0 +1,20 @@
+[package]
+name = "tutorials-lint-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Parallel pure-Rust SAP tutorial markdown linter CLI replacing scripts/lint-tutorial-markdown.ts"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-parser.workspace = true
+chrono.workspace = true
+clap.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
