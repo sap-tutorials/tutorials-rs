@@ -39,11 +39,7 @@ modules:
     build-parameters:
       builder: custom
       commands:
-        - 'bash -c "set -e; if command -v cargo-zigbuild >/dev/null 2>&1; then cargo zigbuild --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs; else cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs; fi"'
-        - mkdir -p dist
-        - cp target/x86_64-unknown-linux-musl/release/tutorials-publisher-rs dist/tutorials-publisher-rs
-        - printf 'web: ./tutorials-publisher-rs\n' > dist/Procfile
-        - chmod +x dist/tutorials-publisher-rs
+        - bash scripts/build-mta-bin.sh tutorials-publisher-rs
       build-result: dist
     requires:
       - name: tutorials-hana
