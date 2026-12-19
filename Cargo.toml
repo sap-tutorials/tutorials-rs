@@ -13,6 +13,7 @@ members = [
     "crates/tutorials-parser",
     "crates/tutorials-webhook",
     "crates/tutorials-renderer",
+    "crates/tutorials-sage-wasm",
     "bins/tutorials-publisher-rs",
     "bins/tutorials-mcp-rs",
     "bins/tutorials-sage-rs",

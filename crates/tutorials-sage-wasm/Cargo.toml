@@ -1,0 +1,23 @@
+[package]
+name = "tutorials-sage-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WASM-ready JSON facade bundling tutorials-naming, tutorials-rules-vr, tutorials-parser, and tutorials-renderer for the SAGE VS Code extension"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-naming.workspace = true
+tutorials-parser.workspace = true
+tutorials-renderer.workspace = true
+tutorials-rules-vr.workspace = true
+serde.workspace = true
+serde_json.workspace = true

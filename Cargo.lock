@@ -3005,6 +3005,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutorials-sage-wasm"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tutorials-naming",
+ "tutorials-parser",
+ "tutorials-renderer",
+ "tutorials-rules-vr",
+]
+
+[[package]]
 name = "tutorials-shell"
 version = "0.1.0"
 dependencies = [
