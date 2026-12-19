@@ -1,0 +1,6 @@
+_schema-version: "3.3.0"
+ID: tutorials-mcp-rs-dev
+extends: tutorials-mcp-rs
+
+parameters:
+  dest-main-srv: tutorials-main-srv-api-dev

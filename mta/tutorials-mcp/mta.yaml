@@ -47,11 +47,7 @@ modules:
     build-parameters:
       builder: custom
       commands:
-        - 'bash -c "set -e; if command -v cargo-zigbuild >/dev/null 2>&1; then cargo zigbuild --release --target x86_64-unknown-linux-musl --bin tutorials-mcp-rs; else cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-mcp-rs; fi"'
-        - mkdir -p dist
-        - cp target/x86_64-unknown-linux-musl/release/tutorials-mcp-rs dist/tutorials-mcp-rs
-        - printf 'web: ./tutorials-mcp-rs\n' > dist/Procfile
-        - chmod +x dist/tutorials-mcp-rs
+        - bash scripts/build-mta-bin.sh tutorials-mcp-rs
       build-result: dist
     requires:
       - name: tutorials-hana

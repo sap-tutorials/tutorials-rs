@@ -1,0 +1,11 @@
+_schema-version: "3.3.0"
+ID: tutorials-sage-rs-dev
+extends: tutorials-sage-rs
+
+parameters:
+  principal-credstore: tutorials-credstore
+
+modules:
+  - name: tutorials-sage-rs
+    properties:
+      PROVIDER_PRINCIPAL_MODE: capture
