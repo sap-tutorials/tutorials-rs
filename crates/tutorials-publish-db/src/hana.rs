@@ -88,6 +88,7 @@ impl HanaPublishStore {
         session_id: &str,
         ttl_secs: i64,
     ) -> Result<bool, PublishDbError> {
+        let ttl_i32 = i32::try_from(ttl_secs).unwrap_or(i32::MAX);
         let insert_sql = format!(
             r#"INSERT INTO "{p}_JOBLOCKS" ("JOBNAME", "LOCKEDBY", "LOCKEDAT", "EXPIRESAT") VALUES (?, ?, CURRENT_UTCTIMESTAMP, ADD_SECONDS(CURRENT_UTCTIMESTAMP, ?))"#
         );
@@ -97,7 +98,7 @@ impl HanaPublishStore {
             vec![
                 HdbValue::STRING(LOCK_NAME.to_owned()),
                 HdbValue::STRING(session_id.to_owned()),
-                HdbValue::BIGINT(ttl_secs),
+                HdbValue::INT(ttl_i32),
             ],
         )
         .await;
@@ -114,7 +115,7 @@ impl HanaPublishStore {
             &update_sql,
             vec![
                 HdbValue::STRING(session_id.to_owned()),
-                HdbValue::BIGINT(ttl_secs),
+                HdbValue::INT(ttl_i32),
                 HdbValue::STRING(LOCK_NAME.to_owned()),
             ],
         )
