@@ -1,0 +1,93 @@
+name: Release Static Linux Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-musl:
+    name: Build & Publish x86_64-unknown-linux-musl Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Tag must match v<semver> (e.g. v0.1.0), got '$TAG'"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          path: tutorials-rs
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sap-tutorials/sap-btp-rs
+          path: sap-btp-rs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tutorials-rs -> target
+
+      - name: Build static musl release binaries
+        working-directory: tutorials-rs
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl \
+            --bin tutorials-publisher-rs \
+            --bin tutorials-mcp-rs \
+            --bin tutorials-sage-rs \
+            --bin tutorials-lint-cli \
+            --bin tutorials-highlight-cds
+
+      - name: Stage release artifacts & SHA-256 checksums
+        working-directory: tutorials-rs
+        run: |
+          mkdir -p release-dist
+          for bin in tutorials-publisher-rs tutorials-mcp-rs tutorials-sage-rs tutorials-lint-cli tutorials-highlight-cds; do
+            cp "target/x86_64-unknown-linux-musl/release/${bin}" "release-dist/${bin}-linux-x64-musl"
+            chmod +x "release-dist/${bin}-linux-x64-musl"
+          done
+          (cd release-dist && sha256sum *-linux-x64-musl > SHA256SUMS.txt)
+          ls -lh release-dist
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        working-directory: tutorials-rs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --clobber
+          else
+            gh release create "$TAG" release-dist/* \
+              --title "tutorials-rs ${TAG}" \
+              --notes "Static Linux x86_64-musl binaries for \`tutorials-publisher-rs\`, \`tutorials-mcp-rs\`, \`tutorials-sage-rs\`, \`tutorials-lint-cli\`, and \`tutorials-highlight-cds\`. Verify downloads against \`SHA256SUMS.txt\`."
+          fi

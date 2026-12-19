@@ -16,7 +16,7 @@ modules:
     parameters:
       buildpack: binary_buildpack
       stack: cflinuxfs5
-      memory: 256M
+      memory: 512M
       disk-quota: 256M
       instances: 1
       command: chmod +x ./tutorials-publisher-rs && exec ./tutorials-publisher-rs
@@ -32,6 +32,9 @@ modules:
       CONTENT_NAMESPACE: com.sap.developers.ims
       HANA_SERVICE_NAME: ${hana-service-name}
       CREDSTORE_NAMESPACE: tutorials
+      CONTENT_DELTA_WRITE: "true"
+      CONTENT_DELTA_READ: "true"
+      CONTENT_DELTA_SKIP_CARRY_FORWARD: "true"
     provides:
       - name: publisher-api
         properties:
