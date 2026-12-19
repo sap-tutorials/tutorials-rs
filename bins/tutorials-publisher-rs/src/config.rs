@@ -35,7 +35,7 @@ pub struct PublisherArgs {
     pub credstore_service_name: String,
 
     /// BTP Credential Store namespace containing `CONTENT_API_KEY`.
-    #[arg(long, env = "CREDSTORE_NAMESPACE", default_value = "tutorials-ims")]
+    #[arg(long, env = "CREDSTORE_NAMESPACE", default_value = "tutorials")]
     pub credstore_namespace: String,
 
     /// Static fallback `CONTENT_API_KEY` when Credential Store is unavailable.

@@ -31,7 +31,7 @@ modules:
       LOG_FORMAT: json
       CONTENT_NAMESPACE: com.sap.developers.ims
       HANA_SERVICE_NAME: ${hana-service-name}
-      CREDSTORE_NAMESPACE: tutorials-ims
+      CREDSTORE_NAMESPACE: tutorials
     provides:
       - name: publisher-api
         properties:
