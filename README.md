@@ -22,6 +22,9 @@ Pure-Rust domain services and shared crates for the SAP Developers Tutorials pla
 - **`crates/tutorials-sage-db`** — `SageStore` trait + `HanaSageStore` (`sap-hdbhelper-pool`) + `InMemorySageStore`, `sap.default` + `Tutorial.Author` policy enforcement, CredStore HMAC-SHA-256 `PRINCIPAL_FINGERPRINT_KEYRING` (with rotation keys), atomic `StagedRulesVrAnswers` persistence, Publish Monitor queries, and SemVer 2.0.0 release policy + `.vsix` asset retrieval.
 - **`bins/tutorials-sage-rs`** — Standalone static Linux (`cflinuxfs5`, **128M RAM**, replacing the 1,024M CAP `tutorials-srv-sage` app + 248 MB mounted `hugo/static` + per-request Hugo spawns) Axum server exposing all 12 `/author/*` OData endpoints (bare & `AuthorSageService.`-qualified, wildcard-safe for `W/"..."` ETags), `X-Sage-Version` HTTP 426 version gate, `/healthz`, `/api/sage/version`, `/api/sage/releases/:version/download`, and **backpressure-fixed `/preview/render`** (acquires semaphore permit *before* reading the 50 MiB body stream).
 
+### Track 5 — Standalone Parallel CDS Syntax Highlighter (`tutorials-highlight-cds`, #3534)
+- **`bins/tutorials-highlight-cds`** — Zero-C, pure-Rust parallel `rayon` SAP CAP CDS syntax highlighter CLI replacing `scripts/highlight-cds.ts` (Shiki WASM): emits dual-theme `--shiki-light` / `--shiki-dark` CSS-variable spans compatible with `sap-fundamental.src.css`, enforces exact `#1657` / `#2228` div-balance parity (including collapsible `data-collapsed=true` blocks and `diff-*` Chroma preservation), and preserves the `#1657` markup-drift exit-1 guard.
+
 ## Development
 
 ```bash

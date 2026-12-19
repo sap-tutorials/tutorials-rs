@@ -1,0 +1,17 @@
+[package]
+name = "tutorials-highlight-cds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Parallel pure-Rust SAP CAP CDS syntax highlighter replacing Shiki WASM (scripts/highlight-cds.ts)"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+rayon.workspace = true
+regex.workspace = true

@@ -13,6 +13,7 @@ members = [
     "bins/tutorials-publisher-rs",
     "bins/tutorials-mcp-rs",
     "bins/tutorials-sage-rs",
+    "bins/tutorials-highlight-cds",
 ]
 
 [workspace.package]

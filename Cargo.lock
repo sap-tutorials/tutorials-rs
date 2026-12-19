@@ -2702,6 +2702,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutorials-highlight-cds"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rayon",
+ "regex",
+]
+
+[[package]]
 name = "tutorials-images"
 version = "0.1.0"
 dependencies = [
