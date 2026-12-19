@@ -10,9 +10,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -24,8 +27,9 @@ use tutorials_images::{
 use tutorials_parser::{Channel, ComposeOptions, compose_tutorial, lint_tutorial_markdown};
 use tutorials_publish_db::{
     AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, PublishDbError,
-    PublishStore, TutorialMetadataInput,
+    PublishStore, StepMetadata, TutorialMetadataInput,
 };
+use tutorials_renderer::{TutorialRenderOptions, render_tutorial_full_doc};
 use tutorials_shell::{compute_phase_token, shell_hash};
 use tutorials_webhook::{
     GitHubSourceFetcher, RebuildScope, parse_github_push_webhook, parse_repository_dispatch,
@@ -888,6 +892,20 @@ pub async fn webhook_tutorial_updated_handler(
 
     let mut processed = Vec::new();
     let mut failed = Vec::new();
+    let mut publish_files = Vec::new();
+    let mut publish_metadata = Vec::new();
+    let mut publish_body_texts = HashMap::new();
+    let mut publish_branch_specs = HashMap::new();
+
+    // Load active __shell__ once if available so we can render + publish zero-Hugo!
+    let active_shell = state
+        .store
+        .load_active_shell()
+        .await
+        .ok()
+        .flatten()
+        .map(|(_, s)| s);
+    let render_opts = TutorialRenderOptions::default();
 
     for item in fetched {
         match item {
@@ -907,6 +925,62 @@ pub async fn webhook_tutorial_updated_handler(
                 );
                 match compose_tutorial(&src.markdown, src.rules_vr.as_deref(), &compose_opts) {
                     Ok(composed) => {
+                        let mut rendered_zero_hugo = false;
+                        if let Some(ref shell) = active_shell {
+                            let doc = render_tutorial_full_doc(&composed, shell, &render_opts);
+                            if let (Ok(gz_html), Ok(gz_src)) = (
+                                gzip_bytes(doc.full_html.as_bytes()),
+                                gzip_bytes(src.markdown.as_bytes()),
+                            ) {
+                                publish_files.push(FileEntry {
+                                    slug: composed.slug.clone(),
+                                    gzipped_html: gz_html,
+                                    gzipped_source: Some(gz_src),
+                                    source_commit: Some(event.sha.clone()),
+                                    source_repo: Some(src.repository.clone()),
+                                    body_hash: Some(doc.body_hash),
+                                });
+                                publish_body_texts.insert(composed.slug.clone(), doc.body_text);
+                                if let Some(ref bs) = composed.branch_specs
+                                    && let Ok(val) = serde_json::to_value(bs)
+                                {
+                                    publish_branch_specs.insert(composed.slug.clone(), val);
+                                }
+                                publish_metadata.push(TutorialMetadataInput {
+                                    slug: composed.slug.clone(),
+                                    title: composed.frontmatter.title.clone(),
+                                    description: Some(composed.frontmatter.description.clone()),
+                                    experience_tag: Some(composed.frontmatter.level.clone()),
+                                    primary_tag: composed.frontmatter.primary_tag.clone(),
+                                    time_to_complete: composed.frontmatter.time,
+                                    step_count: Some(composed.steps.len() as i32),
+                                    optional_steps: None,
+                                    visibility: None,
+                                    status: Some("ACTIVE".into()),
+                                    author_name: composed.frontmatter.author_name.clone(),
+                                    author_profile: composed.frontmatter.author_profile.clone(),
+                                    author_email: None,
+                                    contributors: vec![],
+                                    steps: composed
+                                        .steps
+                                        .iter()
+                                        .map(|s| StepMetadata {
+                                            step_number: s.number as i32,
+                                            title: s.title.clone(),
+                                            duration: s.time_minutes.map(|m| m as i32),
+                                            validation_type: None,
+                                        })
+                                        .collect(),
+                                    variables: if composed.frontmatter.variables.is_empty() {
+                                        None
+                                    } else {
+                                        serde_json::to_value(&composed.frontmatter.variables).ok()
+                                    },
+                                });
+                                rendered_zero_hugo = true;
+                            }
+                        }
+
                         processed.push(json!({
                             "slug": composed.slug,
                             "title": composed.frontmatter.title,
@@ -915,6 +989,7 @@ pub async fn webhook_tutorial_updated_handler(
                             "markdownSha256": src.markdown_sha256,
                             "hasBranchSpecs": composed.branch_specs.is_some(),
                             "hasRulesVr": composed.rules_vr.is_some(),
+                            "renderedZeroHugo": rendered_zero_hugo,
                             "warnings": composed.warnings,
                             "lintFindingCount": lint_findings.len(),
                         }));
@@ -938,6 +1013,80 @@ pub async fn webhook_tutorial_updated_handler(
         }
     }
 
+    // Zero-Hugo server-side auto-publish when __shell__ is available and all targeted slugs parsed cleanly!
+    let mut published_version: Option<i32> = None;
+    if failed.is_empty() && !publish_files.is_empty() {
+        let begin_res = state
+            .store
+            .begin_session(BeginSessionInput {
+                trigger: format!("webhook/{}@{}", event.repository, event.sha),
+                hugo_version: Some("tutorials-renderer-rs".into()),
+                expected_slug_count: publish_files.len(),
+                initiator: format!("webhook/{}", event.actor),
+            })
+            .await;
+
+        if let Ok(begin) = begin_res {
+            let append_res = state
+                .store
+                .append_batch(AppendBatchInput {
+                    session_id: begin.session_id.clone(),
+                    files: publish_files,
+                    metadata: publish_metadata,
+                    body_texts: publish_body_texts,
+                    branch_specs: publish_branch_specs,
+                    is_server_render: false,
+                })
+                .await;
+
+            match append_res {
+                Ok(_) => match state
+                    .store
+                    .commit_session(CommitSessionInput {
+                        session_id: begin.session_id.clone(),
+                        allow_revert_slugs: vec![],
+                        pipeline_token: None,
+                        concept_phase_token: None,
+                    })
+                    .await
+                {
+                    Ok(committed) => {
+                        published_version = Some(committed.version);
+                        if !state.edge_invalidate_urls.is_empty() {
+                            let client = state.http_client.clone();
+                            let urls = state.edge_invalidate_urls.clone();
+                            let v = committed.version;
+                            tokio::spawn(async move {
+                                for url in urls {
+                                    let _ = client
+                                        .post(&url)
+                                        .timeout(Duration::from_secs(3))
+                                        .json(&json!({ "version": v }))
+                                        .send()
+                                        .await;
+                                }
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "zero-Hugo webhook commit failed; aborting session");
+                        let _ = state
+                            .store
+                            .abort_session(&begin.session_id, Some("webhook commit failed"))
+                            .await;
+                    }
+                },
+                Err(err) => {
+                    warn!(error = %err, "zero-Hugo webhook append failed; aborting session");
+                    let _ = state
+                        .store
+                        .abort_session(&begin.session_id, Some("webhook append failed"))
+                        .await;
+                }
+            }
+        }
+    }
+
     (
         StatusCode::OK,
         Json(json!({
@@ -946,6 +1095,7 @@ pub async fn webhook_tutorial_updated_handler(
             "branch": event.branch,
             "sha": event.sha,
             "environment": event.environment,
+            "publishedVersion": published_version,
             "processed": processed,
             "failed": failed,
             "deletedSlugs": event.deleted_slugs,
@@ -954,4 +1104,10 @@ pub async fn webhook_tutorial_updated_handler(
         })),
     )
         .into_response()
+}
+
+fn gzip_bytes(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw)?;
+    enc.finish()
 }

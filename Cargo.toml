@@ -12,6 +12,7 @@ members = [
     "crates/tutorials-sage-db",
     "crates/tutorials-parser",
     "crates/tutorials-webhook",
+    "crates/tutorials-renderer",
     "bins/tutorials-publisher-rs",
     "bins/tutorials-mcp-rs",
     "bins/tutorials-sage-rs",
@@ -54,6 +55,7 @@ tutorials-rules-vr = { version = "0.1.0", path = "crates/tutorials-rules-vr" }
 tutorials-sage-db = { version = "0.1.0", path = "crates/tutorials-sage-db" }
 tutorials-parser = { version = "0.1.0", path = "crates/tutorials-parser" }
 tutorials-webhook = { version = "0.1.0", path = "crates/tutorials-webhook" }
+tutorials-renderer = { version = "0.1.0", path = "crates/tutorials-renderer" }
 
 # Async runtime & HTTP stack (aligned with sap-btp-rs)
 tokio = { version = "1", features = ["full"] }

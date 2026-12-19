@@ -2921,9 +2921,25 @@ dependencies = [
  "tutorials-images",
  "tutorials-parser",
  "tutorials-publish-db",
+ "tutorials-renderer",
  "tutorials-shell",
  "tutorials-webhook",
  "wiremock",
+]
+
+[[package]]
+name = "tutorials-renderer"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde_json",
+ "tutorials-parser",
+ "tutorials-rules-vr",
+ "tutorials-shell",
+ "tutorials-step-slicer",
+ "url",
 ]
 
 [[package]]
@@ -2970,8 +2986,6 @@ dependencies = [
  "chrono",
  "clap",
  "http-body-util",
- "pulldown-cmark",
- "regex",
  "sap-btp-credstore",
  "sap-btp-env",
  "sap-btp-observability",
@@ -2983,6 +2997,8 @@ dependencies = [
  "tower",
  "tracing",
  "tutorials-naming",
+ "tutorials-parser",
+ "tutorials-renderer",
  "tutorials-rules-vr",
  "tutorials-sage-db",
  "url",

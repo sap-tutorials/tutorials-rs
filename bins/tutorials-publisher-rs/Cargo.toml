@@ -18,6 +18,7 @@ tutorials-publish-db.workspace = true
 tutorials-images.workspace = true
 tutorials-parser.workspace = true
 tutorials-webhook.workspace = true
+tutorials-renderer.workspace = true
 sap-btp-env.workspace = true
 sap-btp-credstore.workspace = true
 sap-btp-observability.workspace = true
@@ -25,6 +26,7 @@ sap-hdbhelper-pool.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
+flate2.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,7 +35,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-flate2.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
 wiremock.workspace = true

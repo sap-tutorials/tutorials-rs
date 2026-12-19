@@ -31,6 +31,11 @@ Pure-Rust domain services and shared crates for the SAP Developers Tutorials pla
 - **`bins/tutorials-lint-cli`** — Standalone **2.9 MB** parallel `rayon` CLI replacing `tsx scripts/lint-tutorial-markdown.ts` (`--dir`, `--channel prod|qa`, `--strict`, `--errors-only`, `lint-report.json`).
 - **`bins/tutorials-publisher-rs` (`POST /content/webhook/tutorial-updated`)** — Server-side GitHub webhook/dispatch endpoint authenticating via HMAC-SHA-256 or Bearer `CONTENT_API_KEY`, concurrently fetching changed tutorials, composing v2 markdown + `rules.vr`, and linting in milliseconds.
 
+### Track 1C — Zero-Hugo Tutorial Renderer & SEO Feed Generator (`tutorials-renderer`, #3530)
+- **`crates/tutorials-renderer`** *(WASM-ready, 0 OS deps)* — Pure-Rust U1 Object Page `<main>` HTML renderer matching `hugo/layouts/tutorials/u1-object-page.html` + Goldmark hooks + shortcodes (`.op-page`, `<h1>` outside `<main>`, NO `<article>`, `<section id="step-N" class="step" data-step="N" data-step-number="N"><h2 class="step-title">`, Vue island mounts, `<script id="tutorial-data">`, ARIA `option-tabs`/`os-options`, collapsible & GFM alerts, `data-collapsed="true"` & `diff-*` code blocks, raster preview data-URLs w/ SVG blocked), verified cross-crate with `tutorials-step-slicer`, plus zero-Hugo `sitemap.xml`, `llms.txt`, and `llms-full.txt` generators.
+- **Wired into `bins/tutorials-sage-rs`** (`/preview/render` now renders full U1 Object Page HTML + v2 directives + `rules.vr` validation mounts in pure Rust — zero Hugo subprocesses, zero 248 MB `hugo/static` disk mount!).
+- **Wired into `bins/tutorials-publisher-rs`** (`POST /content/webhook/tutorial-updated` now executes end-to-end **zero-Hugo server-side single-slug publishing**: GitHub fetch → `compose_tutorial` → `render_tutorial_full_doc` into `__shell__` → gzip → `begin`/`append`/`commit` + `cap-edge-rs` invalidation!).
+
 ## Development
 
 ```bash

@@ -201,7 +201,7 @@ pub fn canonical_url_for(meta: &PageMeta) -> Option<String> {
     match meta.kind.as_str() {
         "concept" => Some(format!("{CANONICAL_ORIGIN}/concepts/{slug}/")),
         "concepts-index" => Some(format!("{CANONICAL_ORIGIN}/concepts/")),
-        "group" | "mission" => Some(format!("{CANONICAL_ORIGIN}/tutorials/{slug}/")),
+        "group" | "mission" | "tutorial" => Some(format!("{CANONICAL_ORIGIN}/tutorials/{slug}/")),
         "puzzle" => Some(format!("{CANONICAL_ORIGIN}/puzzles/{slug}/")),
         "puzzles-index" => Some(format!("{CANONICAL_ORIGIN}/puzzles/")),
         "topics-index" => Some(format!("{CANONICAL_ORIGIN}/topics/")),
@@ -245,7 +245,7 @@ pub fn build_breadcrumb_json_ld(meta: &PageMeta, canonical_url: Option<&str>) ->
 
     let mut crumbs: Vec<(&str, &str)> = vec![("Home", home.as_str())];
     match meta.kind.as_str() {
-        "group" | "mission" => {
+        "group" | "mission" | "tutorial" => {
             crumbs.push(("Tutorials", tutorials_root.as_str()));
             crumbs.push((leaf, url));
         }

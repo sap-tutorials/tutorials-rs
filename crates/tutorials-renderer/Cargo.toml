@@ -1,0 +1,25 @@
+[package]
+name = "tutorials-renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WASM-ready pure-Rust tutorial <main> HTML renderer (zero-Hugo u1-object-page parity) + sitemap.xml & llms-full.txt generator"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-parser.workspace = true
+tutorials-rules-vr.workspace = true
+tutorials-shell.workspace = true
+pulldown-cmark.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tutorials-step-slicer.workspace = true

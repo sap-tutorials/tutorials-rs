@@ -457,7 +457,7 @@ async fn author_odata_naming_audit_bundle_etag_rules_vr_and_publish_monitor() {
 #[tokio::test]
 async fn preview_render_allows_raster_data_url_blocks_svg_data_url_and_renders_rules_vr() {
     let router = build_test_app(2, 5_000);
-    let md = "---\ntitle: My Preview\n---\n\n![ok](data:image/png;base64,iVBORw0KGgo=)\n![xss](data:image/svg+xml;base64,PHN2Zz4=)\n\n<script>alert(1)</script>\n";
+    let md = "---\ntitle: My Preview\nparser: v2\n---\n\n### First Step {time=3m}\n\nClick :ui[Save]{type=button}.\n\n![ok](data:image/png;base64,iVBORw0KGgo=)\n![xss](data:image/svg+xml;base64,PHN2Zz4=)\n\n<script>alert(1)</script>\n\n[VALIDATE_1]\n";
     let vr =
         "[VALIDATE_1]\n###Rule\nsingle-choice\n###Question\nQ?\n###Match\n[x] A\n[VALIDATE_1]\n";
 
@@ -476,9 +476,16 @@ async fn preview_render_allows_raster_data_url_blocks_svg_data_url_and_renders_r
         "text/html; charset=utf-8"
     );
     let html = String::from_utf8(bytes).unwrap();
-    assert!(html.contains("<h1>My Preview</h1>"));
+    assert!(html.contains(r#"<h1 class="op-header__title tutorial-hero-title">My Preview</h1>"#));
+    assert!(html.contains(r#"<main class="tutorial-main op-twocol">"#));
+    assert!(
+        html.contains(r#"<section id="step-1" class="step" data-step="1" data-step-number="1""#)
+    );
+    assert!(
+        html.contains(r#"<span class="tut-ui tut-ui--button" data-ui-type="button">Save</span>"#)
+    );
     assert!(html.contains("data:image/png;base64,iVBORw0KGgo="));
     assert!(!html.contains("data:image/svg+xml"));
     assert!(!html.contains("<script>alert(1)</script>"));
-    assert!(html.contains(r#"data-validation-count="1""#));
+    assert!(html.contains(r#"class="step-validation-mount""#));
 }

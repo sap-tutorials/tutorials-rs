@@ -584,8 +584,13 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
         .mount(&mock)
         .await;
 
-    let store = Arc::new(InMemoryPublishStore::new(PublishConfig::default()));
-    let mut state = test_state(store, Some(TEST_API_KEY), vec![]);
+    let store = Arc::new(InMemoryPublishStore::new(PublishConfig {
+        delta_write: true,
+        delta_read: true,
+        ..PublishConfig::default()
+    }));
+    store.seed_shell(0, TEST_SHELL_V1).await;
+    let mut state = test_state(store.clone(), Some(TEST_API_KEY), vec![]);
     state.webhook_secret = Some(SecretString::new("whsec_test_123"));
     state.github_raw_base_url = mock.uri();
     let router = build_router(state);
@@ -617,11 +622,26 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let val: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(val["mode"], "slug-targeted");
+    assert_eq!(val["publishedVersion"], 1);
     assert_eq!(val["processed"].as_array().unwrap().len(), 1);
     assert_eq!(val["processed"][0]["slug"], "cap-webhook");
     assert_eq!(val["processed"][0]["title"], "Webhook CAP Tutorial");
     assert_eq!(val["processed"][0]["stepCount"], 2);
     assert_eq!(val["processed"][0]["hasBranchSpecs"], true);
     assert_eq!(val["processed"][0]["hasRulesVr"], true);
+    assert_eq!(val["processed"][0]["renderedZeroHugo"], true);
     assert!(val["failed"].as_array().unwrap().is_empty());
+
+    // Verify the zero-Hugo rendered HTML BLOB was committed to ContentCurrent!
+    let committed_blob = store.get_current_blob("cap-webhook").await.unwrap();
+    let raw_html = tutorials_publish_db::gunzip_bytes(&committed_blob.gzipped_html).unwrap();
+    let html = String::from_utf8(raw_html).unwrap();
+    assert!(html.contains(r#"<main class="tutorial-main op-twocol">"#));
+    assert!(
+        html.contains(r#"<section id="step-1" class="step" data-step="1" data-step-number="1""#)
+    );
+    assert!(
+        html.contains(r#"<span class="tut-ui tut-ui--button" data-ui-type="button">Create</span>"#)
+    );
+    assert!(html.contains(r#"https://developers.sap.com/tutorials/cap-webhook/"#));
 }
