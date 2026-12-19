@@ -1,0 +1,23 @@
+[package]
+name = "tutorials-step-slicer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Rust tutorial markdown & HTML step slicer, OPTION variant filter, and moka cache (replaces Cheerio)"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2.workspace = true
+moka.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

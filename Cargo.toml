@@ -5,7 +5,10 @@ members = [
     "crates/tutorials-catalog-html",
     "crates/tutorials-publish-db",
     "crates/tutorials-images",
+    "crates/tutorials-step-slicer",
+    "crates/tutorials-mcp-db",
     "bins/tutorials-publisher-rs",
+    "bins/tutorials-mcp-rs",
 ]
 
 [workspace.package]
@@ -26,6 +29,8 @@ all = { level = "warn", priority = -1 }
 # Sibling SAP BTP Rust SDK crates (sap-tutorials/sap-btp-rs)
 sap-btp-env = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-env" }
 sap-btp-credstore = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-credstore" }
+sap-btp-destination = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-destination" }
+sap-btp-xssec = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-xssec" }
 sap-btp-observability = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-btp-observability" }
 sap-hdbhelper-pool = { version = "0.1.0", path = "../sap-btp-rs/crates/sap-hdbhelper-pool" }
 
@@ -34,6 +39,8 @@ tutorials-shell = { version = "0.1.0", path = "crates/tutorials-shell" }
 tutorials-catalog-html = { version = "0.1.0", path = "crates/tutorials-catalog-html" }
 tutorials-publish-db = { version = "0.1.0", path = "crates/tutorials-publish-db" }
 tutorials-images = { version = "0.1.0", path = "crates/tutorials-images" }
+tutorials-step-slicer = { version = "0.1.0", path = "crates/tutorials-step-slicer" }
+tutorials-mcp-db = { version = "0.1.0", path = "crates/tutorials-mcp-db" }
 
 # Async runtime & HTTP stack (aligned with sap-btp-rs)
 tokio = { version = "1", features = ["full"] }

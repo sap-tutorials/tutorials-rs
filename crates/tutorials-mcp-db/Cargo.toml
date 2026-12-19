@@ -1,0 +1,29 @@
+[package]
+name = "tutorials-mcp-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "HANA data store, PAT validator, identity resolver, and BTP Destination write-forwarder for tutorials-mcp-rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+sap-btp-destination.workspace = true
+sap-btp-env.workspace = true
+sap-hdbhelper-pool.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true

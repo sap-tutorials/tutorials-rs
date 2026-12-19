@@ -1,0 +1,88 @@
+_schema-version: "3.3.0"
+ID: tutorials-mcp-rs
+version: 0.1.0
+description: "Unified pure-Rust MCP server replacing tutorials-srv-mcp (1024M -> 128M) and offloading /mcp/* + /mcp-pat/*"
+
+parameters:
+  enable-parallel-deployments: true
+  dest-main-srv: tutorials-main-srv-api
+  hana-service-name: tutorials-hana
+  identity-service-name: tutorials-identity
+  xsuaa-service-name: tutorials-xsuaa
+  destination-service-name: tutorials-destination
+  cloud-logging-service-name: tutorials-cloud-logging
+
+modules:
+  - name: tutorials-mcp-rs
+    type: custom
+    path: ../..
+    parameters:
+      buildpack: binary_buildpack
+      stack: cflinuxfs5
+      memory: 128M
+      disk-quota: 128M
+      instances: 1
+      command: chmod +x ./tutorials-mcp-rs && exec ./tutorials-mcp-rs
+      health-check-type: http
+      health-check-http-endpoint: /health/ready
+      health-check-invocation-timeout: 5
+      readiness-health-check-type: http
+      readiness-health-check-http-endpoint: /health/ready
+      timeout: 60
+    properties:
+      RUST_LOG: "tutorials_mcp_rs=info,tutorials_mcp_db=info,sap_btp_xssec=info,sap_btp_destination=info"
+      LOG_FORMAT: json
+      CONTENT_NAMESPACE: com.sap.developers.ims
+      HANA_SERVICE_NAME: ${hana-service-name}
+      MAIN_SRV_DESTINATION: ${dest-main-srv}
+      MCP_AUTH_ENABLED: "true"
+      MCP_RESOURCES_ENABLED: "true"
+      MCP_PROMPTS_ENABLED: "true"
+      KG_STEP_SLICER_ENABLED: "true"
+      PROMPT_OPTIMIZER_ENABLED: "true"
+    provides:
+      - name: srv-mcp-rs-api
+        properties:
+          srv-url: ${default-url}
+    build-parameters:
+      builder: custom
+      commands:
+        - 'bash -c "set -e; if command -v cargo-zigbuild >/dev/null 2>&1; then cargo zigbuild --release --target x86_64-unknown-linux-musl --bin tutorials-mcp-rs; else cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-mcp-rs; fi"'
+        - mkdir -p dist
+        - cp target/x86_64-unknown-linux-musl/release/tutorials-mcp-rs dist/tutorials-mcp-rs
+        - printf 'web: ./tutorials-mcp-rs\n' > dist/Procfile
+        - chmod +x dist/tutorials-mcp-rs
+      build-result: dist
+    requires:
+      - name: tutorials-hana
+      - name: tutorials-identity
+      - name: tutorials-xsuaa
+      - name: tutorials-destination
+      - name: tutorials-cloud-logging
+
+resources:
+  - name: tutorials-hana
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${hana-service-name}
+
+  - name: tutorials-identity
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${identity-service-name}
+
+  - name: tutorials-xsuaa
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${xsuaa-service-name}
+
+  - name: tutorials-destination
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${destination-service-name}
+
+  - name: tutorials-cloud-logging
+    type: org.cloudfoundry.existing-service
+    optional: true
+    parameters:
+      service-name: ${cloud-logging-service-name}

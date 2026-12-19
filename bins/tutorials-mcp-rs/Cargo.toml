@@ -1,0 +1,38 @@
+[package]
+name = "tutorials-mcp-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified pure-Rust MCP server replacing tutorials-srv-mcp (/mcp-auth/*) and offloading /mcp/* and /mcp-pat/*"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-step-slicer.workspace = true
+tutorials-mcp-db.workspace = true
+sap-btp-env.workspace = true
+sap-btp-destination.workspace = true
+sap-btp-xssec.workspace = true
+sap-btp-observability.workspace = true
+sap-hdbhelper-pool.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+flate2.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
+wiremock.workspace = true

@@ -2026,6 +2026,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sap-btp-destination"
+version = "0.1.0"
+dependencies = [
+ "moka",
+ "reqwest",
+ "sap-btp-env",
+ "sap-btp-oauth",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "sap-btp-env"
 version = "0.1.0"
 dependencies = [
@@ -2066,6 +2083,24 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "sap-btp-xssec"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "moka",
+ "reqwest",
+ "sap-btp-env",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tower",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2689,6 +2724,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutorials-mcp-db"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest",
+ "sap-btp-destination",
+ "sap-btp-env",
+ "sap-hdbhelper-pool",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tutorials-shell",
+ "wiremock",
+]
+
+[[package]]
+name = "tutorials-mcp-rs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "http-body-util",
+ "regex",
+ "reqwest",
+ "sap-btp-destination",
+ "sap-btp-env",
+ "sap-btp-observability",
+ "sap-btp-xssec",
+ "sap-hdbhelper-pool",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+ "tutorials-mcp-db",
+ "tutorials-step-slicer",
+ "url",
+ "wiremock",
+]
+
+[[package]]
 name = "tutorials-publish-db"
 version = "0.1.0"
 dependencies = [
@@ -2744,6 +2826,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tutorials-step-slicer"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "moka",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
