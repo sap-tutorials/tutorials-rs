@@ -1,0 +1,31 @@
+[package]
+name = "tutorials-sage-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "HANA store, SAP-default author policy, CredStore principal keyring, and InMemory store for tutorials-sage-rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+tutorials-naming.workspace = true
+tutorials-rules-vr.workspace = true
+sap-btp-env.workspace = true
+sap-btp-xssec.workspace = true
+sap-hdbhelper-pool.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hmac.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

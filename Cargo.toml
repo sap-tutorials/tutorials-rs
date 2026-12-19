@@ -7,8 +7,12 @@ members = [
     "crates/tutorials-images",
     "crates/tutorials-step-slicer",
     "crates/tutorials-mcp-db",
+    "crates/tutorials-naming",
+    "crates/tutorials-rules-vr",
+    "crates/tutorials-sage-db",
     "bins/tutorials-publisher-rs",
     "bins/tutorials-mcp-rs",
+    "bins/tutorials-sage-rs",
 ]
 
 [workspace.package]
@@ -41,6 +45,9 @@ tutorials-publish-db = { version = "0.1.0", path = "crates/tutorials-publish-db"
 tutorials-images = { version = "0.1.0", path = "crates/tutorials-images" }
 tutorials-step-slicer = { version = "0.1.0", path = "crates/tutorials-step-slicer" }
 tutorials-mcp-db = { version = "0.1.0", path = "crates/tutorials-mcp-db" }
+tutorials-naming = { version = "0.1.0", path = "crates/tutorials-naming" }
+tutorials-rules-vr = { version = "0.1.0", path = "crates/tutorials-rules-vr" }
+tutorials-sage-db = { version = "0.1.0", path = "crates/tutorials-sage-db" }
 
 # Async runtime & HTTP stack (aligned with sap-btp-rs)
 tokio = { version = "1", features = ["full"] }
@@ -51,15 +58,17 @@ bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "http2", "gzip", "stream"] }
 
 # TLS & Crypto (pure Rust / ring — zero OpenSSL or CMake dependency)
+hmac = "0.13"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 sha2 = "0.11"
 base64 = "0.22"
 
 # Parallelism, caching, compression, markdown
+aho-corasick = "1.1"
 rayon = "1.10"
 flate2 = "1.1"
 moka = { version = "0.12", features = ["future"] }
-pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["simd", "html"] }
 
 # Serialization, errors, CLI, utilities
 serde = { version = "1.0", features = ["derive"] }

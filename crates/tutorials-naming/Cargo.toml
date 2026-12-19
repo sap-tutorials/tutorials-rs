@@ -1,0 +1,19 @@
+[package]
+name = "tutorials-naming"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WASM-ready aho-corasick SAP Naming Center markdown auditor, bundle ETag builder, and lexical lookup engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+aho-corasick.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

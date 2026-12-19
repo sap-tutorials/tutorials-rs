@@ -2771,6 +2771,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutorials-naming"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "regex",
+ "serde",
+ "serde_json",
+ "tutorials-shell",
+]
+
+[[package]]
 name = "tutorials-publish-db"
 version = "0.1.0"
 dependencies = [
@@ -2815,6 +2826,68 @@ dependencies = [
  "tutorials-publish-db",
  "tutorials-shell",
  "wiremock",
+]
+
+[[package]]
+name = "tutorials-rules-vr"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tutorials-shell",
+]
+
+[[package]]
+name = "tutorials-sage-db"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hmac",
+ "regex",
+ "sap-btp-env",
+ "sap-btp-xssec",
+ "sap-hdbhelper-pool",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tutorials-naming",
+ "tutorials-rules-vr",
+ "tutorials-shell",
+]
+
+[[package]]
+name = "tutorials-sage-rs"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "clap",
+ "http-body-util",
+ "pulldown-cmark",
+ "regex",
+ "sap-btp-credstore",
+ "sap-btp-env",
+ "sap-btp-observability",
+ "sap-btp-xssec",
+ "sap-hdbhelper-pool",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tutorials-naming",
+ "tutorials-rules-vr",
+ "tutorials-sage-db",
+ "url",
 ]
 
 [[package]]

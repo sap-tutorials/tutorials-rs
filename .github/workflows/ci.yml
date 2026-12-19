@@ -57,7 +57,7 @@ jobs:
           workspaces: tutorials-rs -> target
       - name: Build static musl binaries
         working-directory: tutorials-rs
-        run: cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs --bin tutorials-mcp-rs
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-publisher-rs --bin tutorials-mcp-rs --bin tutorials-sage-rs
       - name: Verify static linkage
         working-directory: tutorials-rs
         run: |
@@ -65,3 +65,5 @@ jobs:
           ls -lh target/x86_64-unknown-linux-musl/release/tutorials-publisher-rs
           file target/x86_64-unknown-linux-musl/release/tutorials-mcp-rs
           ls -lh target/x86_64-unknown-linux-musl/release/tutorials-mcp-rs
+          file target/x86_64-unknown-linux-musl/release/tutorials-sage-rs
+          ls -lh target/x86_64-unknown-linux-musl/release/tutorials-sage-rs

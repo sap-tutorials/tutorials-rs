@@ -1,0 +1,91 @@
+_schema-version: "3.3.0"
+ID: tutorials-sage-rs
+version: 0.1.0
+description: "Pure-Rust SAGE author backend replacing tutorials-srv-sage (1024M -> 128M) with backpressure-safe preview & aho-corasick Naming linter"
+
+parameters:
+  enable-parallel-deployments: true
+  principal-credstore: UNSET-review-principal-credstore-target
+  hana-service-name: tutorials-hana
+  sage-identity-service-name: tutorials-sage-identity
+  xsuaa-service-name: tutorials-xsuaa
+  cloud-logging-service-name: tutorials-cloud-logging
+
+modules:
+  - name: tutorials-sage-rs
+    type: custom
+    path: ../..
+    parameters:
+      buildpack: binary_buildpack
+      stack: cflinuxfs5
+      memory: 128M
+      disk-quota: 128M
+      instances: 1
+      command: chmod +x ./tutorials-sage-rs && exec ./tutorials-sage-rs
+      health-check-type: http
+      health-check-http-endpoint: /healthz
+      health-check-invocation-timeout: 5
+      readiness-health-check-type: http
+      readiness-health-check-http-endpoint: /healthz
+      timeout: 60
+    properties:
+      RUST_LOG: "tutorials_sage_rs=info,tutorials_sage_db=info,tutorials_naming=info,sap_btp_xssec=info"
+      LOG_FORMAT: json
+      CONTENT_NAMESPACE: com.sap.developers.ims
+      HANA_SERVICE_NAME: ${hana-service-name}
+      CREDSTORE_NAMESPACE: tutorials-principals
+      PREVIEW_MAX_CONCURRENT: "4"
+      PREVIEW_QUEUE_TIMEOUT_MS: "10000"
+      PREVIEW_MAX_BODY_MIB: "50"
+    provides:
+      - name: srv-sage-rs-api
+        properties:
+          srv-url: ${default-url}
+    build-parameters:
+      builder: custom
+      commands:
+        - 'bash -c "set -e; if command -v cargo-zigbuild >/dev/null 2>&1; then cargo zigbuild --release --target x86_64-unknown-linux-musl --bin tutorials-sage-rs; else cargo build --release --target x86_64-unknown-linux-musl --bin tutorials-sage-rs; fi"'
+        - mkdir -p dist
+        - cp target/x86_64-unknown-linux-musl/release/tutorials-sage-rs dist/tutorials-sage-rs
+        - printf 'web: ./tutorials-sage-rs\n' > dist/Procfile
+        - chmod +x dist/tutorials-sage-rs
+      build-result: dist
+    requires:
+      - name: tutorials-hana
+      - name: tutorials-principal-credstore
+        parameters:
+          config:
+            authorization:
+              default_permissions: []
+              namespace_permissions:
+                tutorials-principals: [read]
+      - name: tutorials-sage-identity
+      - name: tutorials-xsuaa
+      - name: tutorials-cloud-logging
+
+resources:
+  - name: tutorials-principal-credstore
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${principal-credstore}
+
+  - name: tutorials-sage-identity
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${sage-identity-service-name}
+
+  - name: tutorials-xsuaa
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${xsuaa-service-name}
+
+  - name: tutorials-hana
+    type: org.cloudfoundry.existing-service
+    parameters:
+      service-name: ${hana-service-name}
+
+  - name: tutorials-cloud-logging
+    type: org.cloudfoundry.existing-service
+    optional: true
+    parameters:
+      service-name: ${cloud-logging-service-name}

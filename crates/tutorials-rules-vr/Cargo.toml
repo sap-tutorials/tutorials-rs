@@ -1,0 +1,19 @@
+[package]
+name = "tutorials-rules-vr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WASM-ready rules.vr parser, answer sanitizer (@stored-in-ims), SHA-256 fingerprint verifier, and hydrator"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-shell.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

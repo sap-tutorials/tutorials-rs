@@ -1,0 +1,38 @@
+[package]
+name = "tutorials-sage-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure-Rust SAGE author backend replacing tutorials-srv-sage (1024M -> 128M) with backpressure-safe preview & aho-corasick Naming linter"
+
+[lints]
+workspace = true
+
+[dependencies]
+tutorials-naming.workspace = true
+tutorials-rules-vr.workspace = true
+tutorials-sage-db.workspace = true
+sap-btp-env.workspace = true
+sap-btp-credstore.workspace = true
+sap-btp-xssec.workspace = true
+sap-btp-observability.workspace = true
+sap-hdbhelper-pool.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+pulldown-cmark.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
