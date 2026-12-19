@@ -446,10 +446,11 @@ pub fn compute_digest_from_probe_results(results: &[(String, String, i64)]) -> S
     sha256_hex(canon.as_bytes())
 }
 
-/// Return the SQL statement that bumps the shared `content-cache-generation` token in `CDS_CACHING_CACHE`.
+/// Return the SQL statement that bumps the shared `kg:content-cache-generation` token
+/// in `PLUGIN_CDS_CACHING_CACHESTORE` (matching `srv/cap-edge.toml` `[coherence]`).
 #[must_use]
 pub const fn build_bump_cache_generation_sql() -> &'static str {
-    r#"UPSERT "CDS_CACHING_CACHE" ("ID", "VALUE") VALUES ('content-cache-generation', ?) WITH PRIMARY KEY"#
+    r#"UPSERT "PLUGIN_CDS_CACHING_CACHESTORE" ("ID", "VALUE") VALUES ('kg:content-cache-generation', ?) WITH PRIMARY KEY"#
 }
 
 // ---------------------------------------------------------------------------
@@ -840,7 +841,7 @@ mod tests {
     fn bump_cache_generation_sql_matches_exact_contract() {
         assert_eq!(
             build_bump_cache_generation_sql(),
-            r#"UPSERT "CDS_CACHING_CACHE" ("ID", "VALUE") VALUES ('content-cache-generation', ?) WITH PRIMARY KEY"#
+            r#"UPSERT "PLUGIN_CDS_CACHING_CACHESTORE" ("ID", "VALUE") VALUES ('kg:content-cache-generation', ?) WITH PRIMARY KEY"#
         );
     }
 
