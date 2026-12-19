@@ -2392,8 +2392,7 @@ impl PublishStore for HanaPublishStore {
         if self.config.delta_write && !fresh_slugs.is_empty() {
             for chunk in fresh_slugs.chunks(SQL_CHUNK_SIZE) {
                 let cur_sql = build_dual_write_current_sql(&self.config.namespace, chunk.len());
-                let mut cur_params = Vec::with_capacity(chunk.len() + 2);
-                cur_params.push(HdbValue::INT(new_version));
+                let mut cur_params = Vec::with_capacity(chunk.len() + 1);
                 cur_params.push(HdbValue::INT(new_version));
                 for s in chunk {
                     cur_params.push(HdbValue::STRING(s.clone()));
@@ -2406,8 +2405,7 @@ impl PublishStore for HanaPublishStore {
                 }
 
                 let hist_sql = build_dual_write_history_sql(&self.config.namespace, chunk.len());
-                let mut hist_params = Vec::with_capacity(chunk.len() + 2);
-                hist_params.push(HdbValue::INT(new_version));
+                let mut hist_params = Vec::with_capacity(chunk.len() + 1);
                 hist_params.push(HdbValue::INT(new_version));
                 for s in chunk {
                     hist_params.push(HdbValue::STRING(s.clone()));

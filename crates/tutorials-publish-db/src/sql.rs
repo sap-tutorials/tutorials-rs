@@ -74,13 +74,17 @@ pub fn placeholders(count: usize) -> String {
 pub fn build_carry_forward_sql(namespace: &str) -> String {
     let p = table_prefix(namespace);
     format!(
-        r#"INSERT INTO "{p}_CONTENTFILES" ("VERSION", "SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "SOURCEREPO", "CREATEDAT", "MODIFIEDAT") SELECT ?, prev."SLUG", prev."CONTENT", prev."CONTENTHASH", prev."BODYHASH", prev."SIZEBYTES", prev."COMPRESSEDBYTES", prev."MIMETYPE", prev."SOURCECONTENT", prev."SOURCEHASH", prev."SOURCECOMMIT", prev."SOURCEREPO", CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" prev WHERE prev."VERSION" = ? AND NOT EXISTS (SELECT 1 FROM "{p}_CONTENTFILES" cur WHERE cur."VERSION" = ? AND cur."SLUG" = prev."SLUG")"#
+        r#"INSERT INTO "{p}_CONTENTFILES" ("VERSION", "SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "SOURCEREPO", "CREATEDAT", "MODIFIEDAT") SELECT CAST(? AS INTEGER), prev."SLUG", prev."CONTENT", prev."CONTENTHASH", prev."BODYHASH", prev."SIZEBYTES", prev."COMPRESSEDBYTES", prev."MIMETYPE", prev."SOURCECONTENT", prev."SOURCEHASH", prev."SOURCECOMMIT", prev."SOURCEREPO", CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" prev WHERE prev."VERSION" = ? AND NOT EXISTS (SELECT 1 FROM "{p}_CONTENTFILES" cur WHERE cur."VERSION" = ? AND cur."SLUG" = prev."SLUG")"#
     )
 }
 
 /// Zero-copy in-HANA Option B dual-write into `ContentCurrent` (preserving `BODYHASH`).
 ///
-/// Positional parameters: `(new_version, new_version, slug_1, ..., slug_N)`.
+/// Selects `"VERSION"` directly from `CONTENTFILES` (which is already typed `INTEGER` and
+/// constrained by `WHERE "VERSION" = ?`) to avoid HANA inferring `NSTRING` for an untyped
+/// `?` in a `SELECT` projection list.
+///
+/// Positional parameters: `(new_version, slug_1, ..., slug_N)`.
 /// Returns an empty string when `slug_count == 0`.
 #[must_use]
 pub fn build_dual_write_current_sql(namespace: &str, slug_count: usize) -> String {
@@ -90,13 +94,13 @@ pub fn build_dual_write_current_sql(namespace: &str, slug_count: usize) -> Strin
     let p = table_prefix(namespace);
     let in_list = placeholders(slug_count);
     format!(
-        r#"UPSERT "{p}_CONTENTCURRENT" ("SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "SOURCEVERSION", "CREATEDAT", "MODIFIEDAT") SELECT "SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", ?, CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" WHERE "VERSION" = ? AND "SLUG" IN ({in_list}) WITH PRIMARY KEY"#
+        r#"UPSERT "{p}_CONTENTCURRENT" ("SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "SOURCEVERSION", "CREATEDAT", "MODIFIEDAT") SELECT "SLUG", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "VERSION", CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" WHERE "VERSION" = ? AND "SLUG" IN ({in_list})"#
     )
 }
 
 /// Zero-copy in-HANA Option B dual-write into `ContentHistory` (preserving `BODYHASH`).
 ///
-/// Positional parameters: `(new_version, new_version, slug_1, ..., slug_N)`.
+/// Positional parameters: `(new_version, slug_1, ..., slug_N)`.
 /// Returns an empty string when `slug_count == 0`.
 #[must_use]
 pub fn build_dual_write_history_sql(namespace: &str, slug_count: usize) -> String {
@@ -106,7 +110,7 @@ pub fn build_dual_write_history_sql(namespace: &str, slug_count: usize) -> Strin
     let p = table_prefix(namespace);
     let in_list = placeholders(slug_count);
     format!(
-        r#"UPSERT "{p}_CONTENTHISTORY" ("VERSION", "SLUG", "ACTION", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "CREATEDAT", "MODIFIEDAT") SELECT ?, "SLUG", 'WRITTEN', "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" WHERE "VERSION" = ? AND "SLUG" IN ({in_list}) WITH PRIMARY KEY"#
+        r#"UPSERT "{p}_CONTENTHISTORY" ("VERSION", "SLUG", "ACTION", "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", "CREATEDAT", "MODIFIEDAT") SELECT "VERSION", "SLUG", 'WRITTEN', "CONTENT", "CONTENTHASH", "BODYHASH", "SIZEBYTES", "COMPRESSEDBYTES", "MIMETYPE", "SOURCECONTENT", "SOURCEHASH", "SOURCECOMMIT", CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP FROM "{p}_CONTENTFILES" WHERE "VERSION" = ? AND "SLUG" IN ({in_list})"#
     )
 }
 
@@ -743,16 +747,18 @@ mod tests {
         assert!(cur.starts_with(r#"UPSERT "COM_SAP_DEVELOPERS_IMS_CONTENTCURRENT""#));
         assert!(cur.contains(r#""BODYHASH""#));
         assert!(cur.contains(r#""SOURCEVERSION""#));
-        assert!(cur.contains(r#"WHERE "VERSION" = ? AND "SLUG" IN (?, ?, ?) WITH PRIMARY KEY"#));
-        assert_eq!(cur.matches('?').count(), 5);
+        assert!(cur.contains(r#"WHERE "VERSION" = ? AND "SLUG" IN (?, ?, ?)"#));
+        assert!(!cur.contains("WITH PRIMARY KEY"));
+        assert_eq!(cur.matches('?').count(), 4);
 
         let hist = build_dual_write_history_sql("com.sap.developers.ims.qa", 2);
         assert!(hist.starts_with(r#"UPSERT "COM_SAP_DEVELOPERS_IMS_QA_CONTENTHISTORY""#));
-        assert!(
-            hist.contains(r#"SELECT ?, "SLUG", 'WRITTEN', "CONTENT", "CONTENTHASH", "BODYHASH""#)
-        );
-        assert!(hist.contains(r#"WHERE "VERSION" = ? AND "SLUG" IN (?, ?) WITH PRIMARY KEY"#));
-        assert_eq!(hist.matches('?').count(), 4);
+        assert!(hist.contains(
+            r#"SELECT "VERSION", "SLUG", 'WRITTEN', "CONTENT", "CONTENTHASH", "BODYHASH""#
+        ));
+        assert!(hist.contains(r#"WHERE "VERSION" = ? AND "SLUG" IN (?, ?)"#));
+        assert!(!hist.contains("WITH PRIMARY KEY"));
+        assert_eq!(hist.matches('?').count(), 3);
     }
 
     #[test]

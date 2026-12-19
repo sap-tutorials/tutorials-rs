@@ -51,7 +51,11 @@ impl From<sap_hdbhelper_pool::HanaPoolError> for PublishDbError {
 
 impl From<sap_hdbhelper_pool::hdbconnect_async::HdbError> for PublishDbError {
     fn from(err: sap_hdbhelper_pool::hdbconnect_async::HdbError) -> Self {
-        Self::Database(err.to_string())
+        if let Some(se) = err.server_error() {
+            Self::Database(format!("HANA SQL error {}: {}", se.code(), se.text()))
+        } else {
+            Self::Database(err.to_string())
+        }
     }
 }
 
