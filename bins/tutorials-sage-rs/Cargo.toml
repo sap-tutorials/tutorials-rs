@@ -17,6 +17,7 @@ tutorials-rules-vr.workspace = true
 tutorials-sage-db.workspace = true
 tutorials-parser.workspace = true
 tutorials-renderer.workspace = true
+tutorials-shell.workspace = true
 sap-btp-env.workspace = true
 sap-btp-credstore.workspace = true
 sap-btp-xssec.workspace = true

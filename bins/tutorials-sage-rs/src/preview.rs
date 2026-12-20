@@ -6,10 +6,16 @@
 
 use async_trait::async_trait;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 use tutorials_parser::{Channel, ComposeOptions, compose_tutorial};
-use tutorials_renderer::{TutorialRenderOptions, render_standalone_preview_html};
+use tutorials_renderer::{
+    TutorialRenderOptions, render_standalone_preview_html, render_tutorial_full_doc,
+};
+use tutorials_sage_db::SageStore;
+use tutorials_shell::{ParsedShell, parse_shell};
+
+const SHELL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// Preview render input matching `POST /preview/render` JSON (`{ markdown, rulesVr? }`).
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -58,10 +64,71 @@ impl PreviewGate {
 
 /// Pure-Rust zero-Hugo tutorial preview renderer backed by `tutorials-parser` + `tutorials-renderer`.
 ///
-/// Emits full U1 Object Page DOM (`.op-page`, `<main class="tutorial-main op-twocol">`,
-/// `<section class="step" data-step="N" data-step-number="N">`, v2 directives, option tabs,
-/// branch mounts, `rules.vr` validation mounts, raster data URLs allowed, SVG data URLs blocked).
-pub struct NativePreviewRenderer;
+/// When connected to HANA (`with_store`), loads and caches the active `__shell__` chrome (5-min TTL)
+/// so previews render with full SAP Fundamental Styles Horizon CSS & Vue island chrome without
+/// spawning Hugo or mounting the 248 MB `hugo/static` scaffold. Falls back cleanly to
+/// `render_standalone_preview_html` when no `__shell__` is available (e.g. offline unit tests).
+pub struct NativePreviewRenderer {
+    store: Option<Arc<dyn SageStore>>,
+    shell_cache: RwLock<Option<(Instant, Arc<ParsedShell>)>>,
+}
+
+impl Default for NativePreviewRenderer {
+    fn default() -> Self {
+        Self::standalone()
+    }
+}
+
+impl NativePreviewRenderer {
+    /// Standalone renderer without HANA `__shell__` lookup (offline tests).
+    #[must_use]
+    pub fn standalone() -> Self {
+        Self {
+            store: None,
+            shell_cache: RwLock::new(None),
+        }
+    }
+
+    /// HANA-backed renderer that splices previews into the active `__shell__` chrome (5-min cache).
+    #[must_use]
+    pub fn with_store(store: Arc<dyn SageStore>) -> Self {
+        Self {
+            store: Some(store),
+            shell_cache: RwLock::new(None),
+        }
+    }
+
+    async fn cached_shell(&self) -> Option<Arc<ParsedShell>> {
+        let store = self.store.as_ref()?;
+        {
+            let guard = self.shell_cache.read().await;
+            if let Some((ts, ref shell)) = *guard
+                && ts.elapsed() < SHELL_CACHE_TTL
+            {
+                return Some(shell.clone());
+            }
+        }
+        match store.load_active_shell_html().await {
+            Ok(Some(raw_html)) => match parse_shell(&raw_html) {
+                Ok(parsed) => {
+                    let arc = Arc::new(parsed);
+                    let mut guard = self.shell_cache.write().await;
+                    *guard = Some((Instant::now(), arc.clone()));
+                    Some(arc)
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to parse active __shell__ for SAGE preview");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load active __shell__ from HANA for SAGE preview");
+                None
+            }
+        }
+    }
+}
 
 #[async_trait]
 impl PreviewRenderer for NativePreviewRenderer {
@@ -82,7 +149,33 @@ impl PreviewRenderer for NativePreviewRenderer {
             mission_slug: None,
             is_preview: true,
         };
-        Ok(render_standalone_preview_html(&composed, &render_opts))
+        let mut html = if let Some(shell) = self.cached_shell().await {
+            render_tutorial_full_doc(&composed, &shell, &render_opts).full_html
+        } else {
+            render_standalone_preview_html(&composed, &render_opts)
+        };
+
+        // Mark preview mode & embed verbatim rules.vr source for PreviewAINotice (#655).
+        if !html.contains(r#"data-preview="true""#)
+            && let Some(pos) = html.find("<html")
+            && let Some(end) = html[pos..].find('>')
+        {
+            html.insert_str(pos + end, r#" data-preview="true""#);
+        }
+        if let Some(ref vr) = input.rules_vr
+            && !vr.trim().is_empty()
+        {
+            let safe_vr = vr.replace("</script>", "<\\/script>");
+            let script_tag =
+                format!(r#"<script id="rules-vr-source" type="text/plain">{safe_vr}</script>"#);
+            if let Some(pos) = html.rfind("</body>") {
+                html.insert_str(pos, &script_tag);
+            } else {
+                html.push_str(&script_tag);
+            }
+        }
+
+        Ok(html)
     }
 }
 

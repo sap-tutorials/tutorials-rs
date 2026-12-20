@@ -430,6 +430,16 @@ pub struct RecommendedItem {
     pub description: Option<String>,
 }
 
+/// Recent SAP Developer YouTube video entry returned by `/mcp/homepage` `get_recent_videos`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentVideoItem {
+    pub video_id: String,
+    pub title: String,
+    pub thumbnail: String,
+    pub published_at: Option<String>,
+}
+
 /// Resource list entry returned by `list_resource_slugs`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

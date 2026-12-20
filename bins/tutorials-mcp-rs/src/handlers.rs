@@ -10,10 +10,66 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 use tutorials_mcp_db::{McpStore, RESOURCE_LIST_CAP, ResolvedUser, WriteForwarder};
 use tutorials_step_slicer::StepSliceCache;
+
+const UPSTREAM_TOOLS_TTL: Duration = Duration::from_secs(600);
+type UpstreamToolsCache = RwLock<HashMap<&'static str, (Instant, Vec<Value>)>>;
+static UPSTREAM_TOOLS_CACHE: LazyLock<UpstreamToolsCache> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+async fn merged_tools_for_surface(state: &McpAppState, surface: McpSurface) -> Vec<Value> {
+    let mut tools: Vec<Value> = list_tools_for_surface(surface)
+        .into_iter()
+        .filter_map(|t| serde_json::to_value(t).ok())
+        .collect();
+
+    if !matches!(
+        surface,
+        McpSurface::Search | McpSurface::Graph | McpSurface::Homepage
+    ) {
+        return tools;
+    }
+
+    let key = surface.label();
+    let cached_upstream = {
+        let guard = UPSTREAM_TOOLS_CACHE.read().await;
+        guard
+            .get(key)
+            .filter(|(ts, _)| ts.elapsed() < UPSTREAM_TOOLS_TTL)
+            .map(|(_, items)| items.clone())
+    };
+    let upstream = match cached_upstream {
+        Some(items) => items,
+        None => match state.forwarder.forward_mcp_tools_list(key).await {
+            Ok(items) if !items.is_empty() => {
+                let mut guard = UPSTREAM_TOOLS_CACHE.write().await;
+                guard.insert(key, (Instant::now(), items.clone()));
+                items
+            }
+            _ => Vec::new(),
+        },
+    };
+
+    if !upstream.is_empty() {
+        let mut seen: HashSet<String> = tools
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        for item in upstream {
+            if let Some(name) = item.get("name").and_then(Value::as_str)
+                && seen.insert(name.to_owned())
+            {
+                tools.push(item);
+            }
+        }
+    }
+    tools
+}
 
 #[derive(Clone)]
 pub struct McpAppState {
@@ -131,7 +187,7 @@ async fn handle_mcp_rpc(
         ),
         "ping" => JsonRpcResponse::ok(id, json!({})),
         "tools/list" => {
-            let tools = list_tools_for_surface(surface);
+            let tools = merged_tools_for_surface(state, surface).await;
             JsonRpcResponse::ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {

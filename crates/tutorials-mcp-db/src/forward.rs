@@ -42,6 +42,27 @@ pub trait WriteForwarder: Send + Sync {
 
     /// Forward `optimize_sap_prompt` to `POST {url}/api/optimizeSapPromptFor`.
     async fn optimize_sap_prompt(&self, input: OptimizePromptForward) -> Result<Value, McpDbError>;
+
+    /// Fetch upstream CAP `tools/list` on `/mcp/{surface}` (`search`, `graph`, `homepage`) so
+    /// `tutorials-mcp-rs` preserves 100% of CAP-only tools (Ontology Studio, `semantic_search`,
+    /// OData `describe`/`query`, etc.) alongside native Rust tools.
+    async fn forward_mcp_tools_list(&self, _surface: &str) -> Result<Vec<Value>, McpDbError> {
+        Ok(Vec::new())
+    }
+
+    /// Forward a CAP-only `tools/call` on `/mcp/{surface}` (`search`, `graph`, `homepage`)
+    /// transparently to `tutorials-srv`. Returns the raw MCP `result` object (`{ content, isError, ... }`).
+    async fn forward_mcp_tool_call(
+        &self,
+        _surface: &str,
+        tool_name: &str,
+        _args: Value,
+    ) -> Result<Value, McpDbError> {
+        Err(McpDbError::UpstreamError {
+            status: 404,
+            body: format!("Unknown tool: {tool_name}"),
+        })
+    }
 }
 
 /// Production write-forwarder backed by [`sap_btp_destination::DestinationClient`].
@@ -134,6 +155,39 @@ impl WriteForwarder for DestinationWriteForwarder {
         let payload = build_optimize_prompt_payload(&input);
         self.post_action("optimizeSapPromptFor", payload).await
     }
+
+    async fn forward_mcp_tools_list(&self, surface: &str) -> Result<Vec<Value>, McpDbError> {
+        let destination = self
+            .destination_client
+            .get(&self.destination_name)
+            .await
+            .map_err(|err| {
+                McpDbError::UpstreamUnavailable(format!(
+                    "destination {} unavailable: {err}",
+                    self.destination_name
+                ))
+            })?;
+        post_mcp_surface_tools_list(&self.http, &destination.url, surface).await
+    }
+
+    async fn forward_mcp_tool_call(
+        &self,
+        surface: &str,
+        tool_name: &str,
+        args: Value,
+    ) -> Result<Value, McpDbError> {
+        let destination = self
+            .destination_client
+            .get(&self.destination_name)
+            .await
+            .map_err(|err| {
+                McpDbError::UpstreamUnavailable(format!(
+                    "destination {} unavailable: {err}",
+                    self.destination_name
+                ))
+            })?;
+        post_mcp_surface_tool_call(&self.http, &destination.url, surface, tool_name, args).await
+    }
 }
 
 /// Simple static-URL write-forwarder for local development and `wiremock` integration tests.
@@ -212,6 +266,134 @@ impl WriteForwarder for HttpWriteForwarder {
         let payload = build_optimize_prompt_payload(&input);
         self.post_action("optimizeSapPromptFor", payload).await
     }
+
+    async fn forward_mcp_tools_list(&self, surface: &str) -> Result<Vec<Value>, McpDbError> {
+        post_mcp_surface_tools_list(&self.http, &self.base_url, surface).await
+    }
+
+    async fn forward_mcp_tool_call(
+        &self,
+        surface: &str,
+        tool_name: &str,
+        args: Value,
+    ) -> Result<Value, McpDbError> {
+        post_mcp_surface_tool_call(&self.http, &self.base_url, surface, tool_name, args).await
+    }
+}
+
+fn mcp_surface_url(base_url: &str, surface: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    let root = trimmed.strip_suffix("/api").unwrap_or(trimmed);
+    format!("{root}/mcp/{surface}")
+}
+
+fn decode_mcp_rpc_body(text: &str, op: &str) -> Result<Value, McpDbError> {
+    let json_text = if text.trim_start().starts_with('{') {
+        text
+    } else {
+        text.lines()
+            .find_map(|l| l.strip_prefix("data: "))
+            .unwrap_or(text)
+    };
+    serde_json::from_str(json_text).map_err(|e| {
+        McpDbError::UpstreamUnavailable(format!("invalid JSON from upstream {op}: {e}"))
+    })
+}
+
+async fn post_mcp_surface_tools_list(
+    http: &Client,
+    base_url: &str,
+    surface: &str,
+) -> Result<Vec<Value>, McpDbError> {
+    let url = mcp_surface_url(base_url, surface);
+    let rpc = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    });
+    let resp = http
+        .post(&url)
+        .timeout(Duration::from_secs(5))
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(&rpc)
+        .send()
+        .await
+        .map_err(|e| {
+            McpDbError::UpstreamUnavailable(format!(
+                "upstream /mcp/{surface} tools/list failed: {e}"
+            ))
+        })?;
+    if !resp.status().is_success() {
+        return Err(McpDbError::UpstreamUnavailable(format!(
+            "upstream /mcp/{surface} tools/list returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let text = resp.text().await.map_err(|e| {
+        McpDbError::UpstreamUnavailable(format!("read /mcp/{surface} tools/list failed: {e}"))
+    })?;
+    let parsed = decode_mcp_rpc_body(&text, "tools/list")?;
+    Ok(parsed
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+async fn post_mcp_surface_tool_call(
+    http: &Client,
+    base_url: &str,
+    surface: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, McpDbError> {
+    let url = mcp_surface_url(base_url, surface);
+    let rpc = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": tool_name,
+            "arguments": arguments,
+        }
+    });
+    let resp = http
+        .post(&url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(&rpc)
+        .send()
+        .await
+        .map_err(|e| {
+            McpDbError::UpstreamUnavailable(format!(
+                "forward /mcp/{surface}::{tool_name} failed: {e}"
+            ))
+        })?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| {
+        McpDbError::UpstreamUnavailable(format!(
+            "read /mcp/{surface}::{tool_name} body failed: {e}"
+        ))
+    })?;
+    if !status.is_success() {
+        return Err(McpDbError::UpstreamUnavailable(format!(
+            "upstream /mcp/{surface}::{tool_name} returned HTTP {status}"
+        )));
+    }
+    let parsed = decode_mcp_rpc_body(&text, tool_name)?;
+    if let Some(err_msg) = parsed
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+    {
+        return Err(McpDbError::UpstreamError {
+            status: 400,
+            body: err_msg.to_owned(),
+        });
+    }
+    Ok(parsed.get("result").cloned().unwrap_or(parsed))
 }
 
 // ---------------------------------------------------------------------------

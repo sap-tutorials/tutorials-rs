@@ -21,6 +21,7 @@ sap-hdbhelper-pool.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 hmac.workspace = true
 regex.workspace = true
 serde.workspace = true

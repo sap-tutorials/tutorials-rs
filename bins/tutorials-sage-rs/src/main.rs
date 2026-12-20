@@ -58,12 +58,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         args.preview_max_body_mib * 1024 * 1024,
     );
 
+    let preview_renderer = Arc::new(NativePreviewRenderer::with_store(store.clone()));
     let state = SageAppState::new(
         store,
         jwt_backend,
         keyring,
         preview_gate,
-        Arc::new(NativePreviewRenderer),
+        preview_renderer,
         args.content_namespace,
     );
 

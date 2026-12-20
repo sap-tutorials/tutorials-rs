@@ -1307,6 +1307,69 @@ impl SageStore for HanaSageStore {
             bytes,
         })
     }
+
+    async fn load_active_shell_html(&self) -> Result<Option<String>, SageDbError> {
+        let conn = self.pool.get().await?;
+
+        // 1. Try mutable ContentCurrent first (Option B).
+        let cur_sql = format!(
+            r#"SELECT TOP 1 "CONTENT" FROM "{P}_CONTENTCURRENT" WHERE "SLUG" = '__shell__'"#
+        );
+        let blob = if let Ok(mut rs) = exec_query_params(&conn, &cur_sql, vec![]).await {
+            match rs.next_row().await? {
+                Some(row) => match row.into_iter().next() {
+                    Some(val) => hdb_value_to_opt_blob(val).await?,
+                    None => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        // 2. Fall back to active ContentManifest -> ContentFiles.
+        let blob = match blob {
+            Some(b) => Some(b),
+            None => {
+                let ver_sql = format!(
+                    r#"SELECT TOP 1 "VERSION" FROM "{P}_CONTENTMANIFEST" WHERE "STATUS" = 'ACTIVE' ORDER BY "VERSION" DESC"#
+                );
+                let mut rs = exec_query_params(&conn, &ver_sql, vec![]).await?;
+                let active_ver = match rs.next_row().await? {
+                    Some(row) => next_opt_i32(&mut row.into_iter()).await?,
+                    None => None,
+                };
+                drop(rs);
+                if let Some(ver) = active_ver {
+                    let cf_sql = format!(
+                        r#"SELECT TOP 1 "CONTENT" FROM "{P}_CONTENTFILES" WHERE "VERSION" = ? AND "SLUG" = '__shell__'"#
+                    );
+                    let mut rs =
+                        exec_query_params(&conn, &cf_sql, vec![HdbValue::INT(ver)]).await?;
+                    match rs.next_row().await? {
+                        Some(row) => match row.into_iter().next() {
+                            Some(val) => hdb_value_to_opt_blob(val).await?,
+                            None => None,
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+
+        let Some(gz_bytes) = blob else {
+            return Ok(None);
+        };
+
+        let mut decoder = flate2::read::GzDecoder::new(&gz_bytes[..]);
+        let mut html = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut html).map_err(|e| {
+            SageDbError::Database(format!("failed to gunzip active __shell__ BLOB: {e}"))
+        })?;
+        Ok(Some(html))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1387,7 +1450,32 @@ async fn hdb_value_to_opt_string(val: HdbValue<'_>) -> Result<Option<String>, Sa
         HdbValue::DBSTRING(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         HdbValue::ASYNC_CLOB(clob) => Ok(Some(clob.into_string().await?)),
         HdbValue::ASYNC_NCLOB(nclob) => Ok(Some(nclob.into_string().await?)),
+        HdbValue::LONGDATE(ld) => Ok(Some(format_hana_longdate(&format!("{ld}")))),
         other => Ok(Some(format!("{other}"))),
+    }
+}
+
+/// Normalize HANA `LONGDATE` display (`YYYY-MM-DDTHH:MM:SS.mmm0000`) to ISO-8601 UTC (`...mmmZ`).
+fn format_hana_longdate(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('Z') {
+        return trimmed.to_owned();
+    }
+    if let Some((prefix, frac)) = trimmed.split_once('.') {
+        let ms: String = frac.chars().take(3).collect();
+        if ms.len() == 3 {
+            return format!("{prefix}.{ms}Z");
+        }
+        let cleaned = frac.trim_end_matches('0');
+        if cleaned.is_empty() {
+            return format!("{prefix}Z");
+        }
+        return format!("{prefix}.{cleaned}Z");
+    }
+    if trimmed.contains('T') {
+        format!("{trimmed}Z")
+    } else {
+        trimmed.to_owned()
     }
 }
 

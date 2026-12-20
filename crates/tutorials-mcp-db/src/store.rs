@@ -261,6 +261,14 @@ pub trait McpStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<RecommendedItem>, McpDbError>;
 
+    /// Recent SAP Developer YouTube videos from `com.sap.developers.ims.external.Videos`.
+    async fn get_recent_videos(
+        &self,
+        _limit: usize,
+    ) -> Result<Vec<crate::models::RecentVideoItem>, McpDbError> {
+        Ok(Vec::new())
+    }
+
     // ---- MCP Resources (`tutorial://`, `mission://`, `concept://`) ----
 
     /// List resource slugs/URIs for `kind` in `("tutorial" | "mission" | "concept")`.

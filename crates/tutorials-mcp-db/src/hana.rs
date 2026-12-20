@@ -2535,6 +2535,35 @@ impl McpStore for HanaMcpStore {
             .await
     }
 
+    async fn get_recent_videos(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<crate::models::RecentVideoItem>, McpDbError> {
+        let cap = limit.clamp(1, 50);
+        let conn = self.pool.get().await?;
+        let sql = format!(
+            r#"SELECT TOP {cap} "YOUTUBEVIDEOID", "TITLE", "THUMBNAILURL", "PUBLISHEDAT" FROM "{P_EXT}_VIDEOS" ORDER BY "PUBLISHEDAT" DESC"#
+        );
+        let mut rs = match exec_query_params(&conn, &sql, vec![]).await {
+            Ok(rs) => rs,
+            Err(err) => {
+                tracing::warn!(error = %err, "get_recent_videos DB query failed (fail-open)");
+                return Ok(Vec::new());
+            }
+        };
+        let mut out = Vec::new();
+        while let Some(row) = rs.next_row().await? {
+            let mut iter = row.into_iter();
+            out.push(crate::models::RecentVideoItem {
+                video_id: next_opt_string(&mut iter).await?.unwrap_or_default(),
+                title: next_opt_string(&mut iter).await?.unwrap_or_default(),
+                thumbnail: next_opt_string(&mut iter).await?.unwrap_or_default(),
+                published_at: next_opt_string(&mut iter).await?,
+            });
+        }
+        Ok(out)
+    }
+
     async fn list_resource_slugs(
         &self,
         kind: &str,

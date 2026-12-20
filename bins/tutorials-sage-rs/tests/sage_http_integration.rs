@@ -182,7 +182,7 @@ fn build_test_app(max_concurrent: usize, queue_timeout_ms: u64) -> axum::Router 
         Some(jwt),
         None,
         PreviewGate::new(max_concurrent, queue_timeout_ms, 50 * 1024 * 1024),
-        Arc::new(NativePreviewRenderer),
+        Arc::new(NativePreviewRenderer::standalone()),
         "com.sap.developers.ims",
     );
     build_router(state)

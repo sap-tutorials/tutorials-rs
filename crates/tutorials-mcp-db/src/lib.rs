@@ -24,11 +24,11 @@ pub use models::{
     KgConceptSearchHit, KgLearningPathResult, KgLearningPathStep, KgNeighborhoodResult,
     KgSearchConceptsResult, KgTutorialSearchHit, ManageMemoryForward, MissionDetail,
     MissionListItem, MissionTutorialEntry, MyEventItem, MyMemoriesResult, MyMissionItem,
-    MyTutorialItem, OptimizePromptForward, OwnedTutorialItem, PatValidationResult, RecommendedItem,
-    ResetProgressForward, ResolvedUser, ResourceListEntry, ResourceStepEntry, SapTermHit,
-    SearchTutorialHit, SharedConceptItem, SlugAvailability, TaxonomyTagItem, TechEdSessionHit,
-    TutorialContentBlob, TutorialFeedbackItem, TutorialResource, TutorialStepSummary,
-    TutorialSummary,
+    MyTutorialItem, OptimizePromptForward, OwnedTutorialItem, PatValidationResult, RecentVideoItem,
+    RecommendedItem, ResetProgressForward, ResolvedUser, ResourceListEntry, ResourceStepEntry,
+    SapTermHit, SearchTutorialHit, SharedConceptItem, SlugAvailability, TaxonomyTagItem,
+    TechEdSessionHit, TutorialContentBlob, TutorialFeedbackItem, TutorialResource,
+    TutorialStepSummary, TutorialSummary,
 };
 pub use store::{
     ForYouCandidateRow, LearningPathGraph, MEMORY_CATEGORIES, McpStore, PersonaProfile,
