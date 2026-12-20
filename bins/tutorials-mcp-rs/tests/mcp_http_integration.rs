@@ -53,6 +53,7 @@ fn sample_principal() -> AuthenticatedPrincipal {
     AuthenticatedPrincipal {
         provider: AuthProvider::Ias,
         subject: "ias-sub-42".into(),
+        user_uuid: None,
         user_name: Some("I809764".into()),
         email: Some("dev@sap.com".into()),
         given_name: Some("Thomas".into()),

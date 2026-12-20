@@ -423,9 +423,13 @@ impl SageStore for InMemorySageStore {
         Ok(rows)
     }
 
-    async fn list_tags(&self, top: Option<usize>) -> Result<Vec<TagRow>, SageDbError> {
+    async fn list_tags(
+        &self,
+        top: Option<usize>,
+        skip: Option<usize>,
+    ) -> Result<Vec<TagRow>, SageDbError> {
         let s = self.state.read().expect("lock poisoned");
-        let iter = s.tags.iter().cloned();
+        let iter = s.tags.iter().skip(skip.unwrap_or(0)).cloned();
         Ok(match top {
             Some(n) => iter.take(n).collect(),
             None => iter.collect(),

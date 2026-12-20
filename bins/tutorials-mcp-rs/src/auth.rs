@@ -71,7 +71,10 @@ pub async fn authenticate_jwt(
         .await
         .map_err(|_| www_auth_401("invalid_token", "JWT validation failed"))?;
 
-    let sap_id_hint = principal.user_name.as_deref();
+    let sap_id_hint = principal
+        .user_uuid
+        .as_deref()
+        .or(principal.user_name.as_deref());
     store
         .resolve_jwt_user(
             &principal.issuer,

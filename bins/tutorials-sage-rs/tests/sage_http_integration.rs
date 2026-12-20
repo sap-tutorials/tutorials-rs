@@ -38,8 +38,9 @@ impl SageJwtBackend for TestJwtBackend {
 fn author_principal(origin: &str, sap_id: &str, scopes: Vec<&str>) -> AuthenticatedPrincipal {
     AuthenticatedPrincipal {
         provider: AuthProvider::Xsuaa,
-        subject: sap_id.into(),
-        user_name: Some(sap_id.into()),
+        subject: format!("uuid-sub-{sap_id}"),
+        user_uuid: Some(sap_id.into()),
+        user_name: Some("author@sap.com".into()),
         email: Some("author@sap.com".into()),
         given_name: Some("Author".into()),
         family_name: Some("User".into()),

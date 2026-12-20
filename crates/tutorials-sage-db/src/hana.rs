@@ -13,6 +13,7 @@ use crate::models::{
     SaveRulesVrResponse, SnoozeTutorialResult, TagRow,
 };
 use crate::policy::{ResolvedAuthor, is_valid_sap_id};
+use crate::s3::S3ObjectStore;
 use crate::store::{
     MAX_DETAIL_LOGS, RawPublishRunRow, SageReleaseRecord, SageStore, build_staged_row_entries,
     compute_min_required_sage_version, decode_files_value, decode_hints_value,
@@ -40,13 +41,24 @@ const P: &str = "COM_SAP_DEVELOPERS_IMS";
 #[derive(Clone)]
 pub struct HanaSageStore {
     pool: HanaPool,
+    object_store: Option<S3ObjectStore>,
 }
 
 impl HanaSageStore {
     /// Wrap a [`HanaPool`] in a [`HanaSageStore`].
     #[must_use]
     pub fn new(pool: HanaPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            object_store: None,
+        }
+    }
+
+    /// Attach an [`S3ObjectStore`] for reading S3-backed `@cap-js/attachments` binaries.
+    #[must_use]
+    pub fn with_object_store(mut self, object_store: S3ObjectStore) -> Self {
+        self.object_store = Some(object_store);
+        self
     }
 
     /// Borrow the underlying [`HanaPool`].
@@ -616,14 +628,25 @@ impl SageStore for HanaSageStore {
         Ok(out)
     }
 
-    async fn list_tags(&self, top: Option<usize>) -> Result<Vec<TagRow>, SageDbError> {
+    async fn list_tags(
+        &self,
+        top: Option<usize>,
+        skip: Option<usize>,
+    ) -> Result<Vec<TagRow>, SageDbError> {
         let conn = self.pool.get().await?;
-        let sql = match top {
-            Some(n) => format!(
+        let offset = skip.unwrap_or(0);
+        let sql = match (top, offset) {
+            (Some(n), 0) => format!(
                 r#"SELECT TOP {n} "ID", "NAME", "LABEL", "TITLEPATH", "SEMAPHOREID" FROM "{P}_TAGS" ORDER BY "NAME" ASC"#
             ),
-            None => format!(
+            (Some(n), m) => format!(
+                r#"SELECT "ID", "NAME", "LABEL", "TITLEPATH", "SEMAPHOREID" FROM "{P}_TAGS" ORDER BY "NAME" ASC LIMIT {n} OFFSET {m}"#
+            ),
+            (None, 0) => format!(
                 r#"SELECT "ID", "NAME", "LABEL", "TITLEPATH", "SEMAPHOREID" FROM "{P}_TAGS" ORDER BY "NAME" ASC"#
+            ),
+            (None, m) => format!(
+                r#"SELECT "ID", "NAME", "LABEL", "TITLEPATH", "SEMAPHOREID" FROM "{P}_TAGS" ORDER BY "NAME" ASC LIMIT 2147483647 OFFSET {m}"#
             ),
         };
         let mut rs = conn.connection().query(&sql).await?;
@@ -1273,20 +1296,50 @@ impl SageStore for HanaSageStore {
         let blob_sql = format!(
             r#"SELECT TOP 1 "CONTENT" FROM "{P}_TUTORIALASSETS_CONTENT" WHERE "UP__ID" = ?"#
         );
-        let mut rs = exec_query_params(&conn, &blob_sql, vec![HdbValue::STRING(asset_id)]).await?;
-        let bytes = match rs.next_row().await? {
+        let mut rs =
+            exec_query_params(&conn, &blob_sql, vec![HdbValue::STRING(asset_id.clone())]).await?;
+        let db_bytes = match rs.next_row().await? {
             Some(row) => match row.into_iter().next() {
                 Some(val) => hdb_value_to_opt_blob(val).await?,
                 None => None,
             },
             None => None,
         }
-        .ok_or_else(|| {
-            SageDbError::NotFound(format!(
-                "SAGE release binary not found for '{}'",
-                release.version
-            ))
-        })?;
+        .filter(|b| !b.is_empty());
+        drop(rs);
+
+        let bytes = match db_bytes {
+            Some(b) => b,
+            None => {
+                // Production @cap-js/attachments stores binaries in S3 Object Store
+                // and records the S3 object key in TutorialAssets_content.URL.
+                let url_sql = format!(
+                    r#"SELECT TOP 1 "URL" FROM "{P}_TUTORIALASSETS_CONTENT" WHERE "UP__ID" = ?"#
+                );
+                let mut rs =
+                    exec_query_params(&conn, &url_sql, vec![HdbValue::STRING(asset_id)]).await?;
+                let s3_key = match rs.next_row().await? {
+                    Some(row) => {
+                        let mut iter = row.into_iter();
+                        next_opt_string(&mut iter).await?
+                    }
+                    None => None,
+                }
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+                drop(rs);
+
+                match (s3_key, self.object_store.as_ref()) {
+                    (Some(key), Some(s3)) => s3.get_object(&key).await?,
+                    _ => {
+                        return Err(SageDbError::NotFound(format!(
+                            "SAGE release binary not found for '{}'",
+                            release.version
+                        )));
+                    }
+                }
+            }
+        };
 
         let filename = asset_filename
             .or(release.filename)
