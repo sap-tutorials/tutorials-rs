@@ -478,9 +478,7 @@ async fn preview_render_allows_raster_data_url_blocks_svg_data_url_and_renders_r
     let html = String::from_utf8(bytes).unwrap();
     assert!(html.contains(r#"<h1 class="op-header__title tutorial-hero-title">My Preview</h1>"#));
     assert!(html.contains(r#"<main class="tutorial-main op-twocol">"#));
-    assert!(
-        html.contains(r#"<section id="step-1" class="step" data-step="1" data-step-number="1""#)
-    );
+    assert!(html.contains(r#"<div id="step-1" class="tutorial-step" data-step="1""#));
     assert!(
         html.contains(r#"<span class="tut-ui tut-ui--button" data-ui-type="button">Save</span>"#)
     );

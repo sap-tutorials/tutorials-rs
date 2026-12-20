@@ -637,9 +637,7 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     let raw_html = tutorials_publish_db::gunzip_bytes(&committed_blob.gzipped_html).unwrap();
     let html = String::from_utf8(raw_html).unwrap();
     assert!(html.contains(r#"<main class="tutorial-main op-twocol">"#));
-    assert!(
-        html.contains(r#"<section id="step-1" class="step" data-step="1" data-step-number="1""#)
-    );
+    assert!(html.contains(r#"<div id="step-1" class="tutorial-step" data-step="1""#));
     assert!(
         html.contains(r#"<span class="tut-ui tut-ui--button" data-ui-type="button">Create</span>"#)
     );

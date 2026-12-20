@@ -74,6 +74,13 @@ pub trait PublishStore: Send + Sync {
         reason: Option<&str>,
     ) -> Result<(), PublishDbError>;
 
+    /// Load a sample active Hugo-rendered tutorial HTML from `ContentCurrent` so zero-Hugo
+    /// `tutorials-renderer` discovers the exact live deployed `rich-media.min.<hash>.css`
+    /// and fingerprinted Vue island paths without hardcoding hashes.
+    async fn load_reference_tutorial_html(&self) -> Result<Option<String>, PublishDbError> {
+        Ok(None)
+    }
+
     /// Load up to `limit` active, publicly visible related tutorials for the Related Tutorials rail.
     async fn load_related_tutorials(
         &self,

@@ -12,6 +12,7 @@
 pub mod markdown;
 pub mod seo_feeds;
 pub mod tutorial_page;
+pub mod u1_assets;
 
 pub use markdown::{escape_html, extract_plain_body_text, render_step_markdown};
 pub use seo_feeds::{
@@ -22,3 +23,4 @@ pub use tutorial_page::{
     RelatedTutorialCard, RenderedTutorial, RenderedTutorialDoc, TutorialRenderOptions,
     render_standalone_preview_html, render_tutorial_body, render_tutorial_full_doc,
 };
+pub use u1_assets::TutorialAssetManifest;
