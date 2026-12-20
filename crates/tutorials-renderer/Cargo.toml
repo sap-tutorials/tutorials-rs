@@ -12,6 +12,7 @@ description = "WASM-ready pure-Rust tutorial <main> HTML renderer (zero-Hugo u1-
 workspace = true
 
 [dependencies]
+tutorials-cds-highlight.workspace = true
 tutorials-parser.workspace = true
 tutorials-rules-vr.workspace = true
 tutorials-shell.workspace = true

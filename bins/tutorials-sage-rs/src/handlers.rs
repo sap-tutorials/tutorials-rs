@@ -24,6 +24,7 @@ use tutorials_sage_db::{PrincipalKeyring, PublishMonitorQuery, SageDbError, Sage
 
 const VERSION_CACHE_TTL: Duration = Duration::from_secs(30);
 const NAMING_CACHE_TTL: Duration = Duration::from_secs(60);
+const PREVIEW_SHELL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 type MinVersionCache = Arc<RwLock<Option<(Instant, Option<String>)>>>;
 
@@ -32,6 +33,12 @@ struct CachedNamingCorpus {
     rules: Vec<NamingRule>,
     entries: Vec<NamingEntry>,
     auditor: Arc<NamingAuditor>,
+}
+
+struct CachedPreviewShell {
+    loaded_at: Instant,
+    etag: String,
+    shell_html: Option<String>,
 }
 
 /// Shared application state for `tutorials-sage-rs`.
@@ -45,6 +52,7 @@ pub struct SageAppState {
     pub namespace: String,
     min_version_cache: MinVersionCache,
     naming_cache: Arc<RwLock<Option<CachedNamingCorpus>>>,
+    preview_shell_cache: Arc<RwLock<Option<CachedPreviewShell>>>,
 }
 
 impl SageAppState {
@@ -65,6 +73,7 @@ impl SageAppState {
             namespace: namespace.into(),
             min_version_cache: Arc::new(RwLock::new(None)),
             naming_cache: Arc::new(RwLock::new(None)),
+            preview_shell_cache: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -110,6 +119,32 @@ impl SageAppState {
             auditor: auditor.clone(),
         });
         Ok((rules, entries, auditor))
+    }
+
+    async fn cached_preview_shell(&self) -> Result<(String, Option<String>), SageDbError> {
+        {
+            let guard = self.preview_shell_cache.read().await;
+            if let Some(ref c) = *guard
+                && c.loaded_at.elapsed() < PREVIEW_SHELL_CACHE_TTL
+            {
+                return Ok((c.etag.clone(), c.shell_html.clone()));
+            }
+        }
+        let shell_html = self.store.load_active_shell_html().await?;
+        let etag = match shell_html.as_deref() {
+            Some(html) if !html.is_empty() => {
+                let digest = tutorials_shell::sha256_hex(html.as_bytes());
+                format!(r#"W/"{}""#, &digest[..16.min(digest.len())])
+            }
+            _ => String::new(),
+        };
+        let mut guard = self.preview_shell_cache.write().await;
+        *guard = Some(CachedPreviewShell {
+            loaded_at: Instant::now(),
+            etag: etag.clone(),
+            shell_html: shell_html.clone(),
+        });
+        Ok((etag, shell_html))
     }
 }
 
@@ -394,6 +429,46 @@ pub async fn author_get_handler(
                         client_etag,
                     );
                     (StatusCode::OK, Json(bundle)).into_response()
+                }
+                Err(err) => sage_error_response(err),
+            }
+        }
+        "getPreviewShell" | "previewShell" => {
+            let client_etag = parsed
+                .params
+                .get("etag")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .or_else(|| {
+                    query
+                        .get("etag")
+                        .filter(|s| !s.is_empty())
+                        .map(String::as_str)
+                })
+                .or_else(|| {
+                    headers
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|v| v.to_str().ok())
+                        .filter(|s| !s.is_empty())
+                });
+
+            match state.cached_preview_shell().await {
+                Ok((etag, shell_html)) => {
+                    let norm = |s: &str| {
+                        s.trim()
+                            .trim_start_matches("W/")
+                            .trim_matches('"')
+                            .to_owned()
+                    };
+                    let not_modified = !etag.is_empty()
+                        && client_etag.is_some_and(|c| !c.is_empty() && norm(c) == norm(&etag));
+                    let body = json!({
+                        "etag": etag,
+                        "notModified": not_modified,
+                        "generatedAt": Utc::now().to_rfc3339(),
+                        "shellHtml": if not_modified { None } else { shell_html },
+                    });
+                    (StatusCode::OK, Json(body)).into_response()
                 }
                 Err(err) => sage_error_response(err),
             }

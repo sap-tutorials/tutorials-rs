@@ -1,0 +1,111 @@
+name: Release @sap-tutorials/sage-wasm (npm)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version to release (e.g. 0.1.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build, test, and run npm pack --dry-run without publishing"
+        required: false
+        default: true
+        type: boolean
+      staged:
+        description: "Use npm stage publish (human 2FA approval) instead of direct npm publish"
+        required: false
+        default: false
+        type: boolean
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-publish:
+    name: Build, Test & Publish @sap-tutorials/sage-wasm
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Validate version input
+        run: |
+          if ! echo "${{ inputs.version }}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Version must match semver (e.g. 0.1.0)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          path: tutorials-rs
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sap-tutorials/sap-btp-rs
+          path: sap-btp-rs
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tutorials-rs -> target
+          key: sage-wasm
+
+      - name: Install wasm-bindgen-cli (0.2.130) and wasm-opt
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130,wasm-opt
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Build and optimize @sap-tutorials/sage-wasm
+        working-directory: tutorials-rs
+        run: bash scripts/build-sage-wasm.sh
+
+      - name: Sync npm package version
+        working-directory: tutorials-rs/npm/sage-wasm
+        run: npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Run Node.js WASM smoke tests
+        working-directory: tutorials-rs/npm/sage-wasm
+        run: npm test
+
+      - name: Publish @sap-tutorials/sage-wasm to npm (OIDC Trusted Publishing)
+        working-directory: tutorials-rs/npm/sage-wasm
+        run: |
+          node -v
+          npm -v
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            npm pack --dry-run
+          elif [ "${{ inputs.staged }}" = "true" ]; then
+            npm stage publish --access public
+          else
+            npm publish --access public
+          fi
+
+      - name: Create GitHub Release tag and tarball
+        if: ${{ !inputs.dry_run }}
+        working-directory: tutorials-rs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TARBALL="$(cd npm/sage-wasm && npm pack --silent)"
+          mv "npm/sage-wasm/${TARBALL}" "release-${TARBALL}"
+          sha256sum "release-${TARBALL}" > SHA256SUMS.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          TAG="sage-wasm/v${{ inputs.version }}"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" \
+            "release-${TARBALL}" SHA256SUMS.txt \
+            --title "@sap-tutorials/sage-wasm v${{ inputs.version }}" \
+            --notes "Universal WebAssembly package \`@sap-tutorials/sage-wasm\` v${{ inputs.version }} for the SAGE VS Code extension."

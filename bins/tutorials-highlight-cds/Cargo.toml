@@ -12,6 +12,6 @@ description = "Parallel pure-Rust SAP CAP CDS syntax highlighter replacing Shiki
 workspace = true
 
 [dependencies]
+tutorials-cds-highlight.workspace = true
 clap.workspace = true
 rayon.workspace = true
-regex.workspace = true

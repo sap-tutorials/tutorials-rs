@@ -95,6 +95,7 @@ struct MemoryState {
     sage_releases: Vec<SageReleaseRecord>,
     /// `version -> asset bytes`
     sage_assets: HashMap<String, Vec<u8>>,
+    active_shell_html: Option<String>,
 }
 
 /// Thread-safe in-memory [`SageStore`] for unit and HTTP integration tests.
@@ -108,6 +109,13 @@ impl InMemorySageStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Seed the active `__shell__` HTML returned by `load_active_shell_html`.
+    pub fn set_active_shell_html(&self, html: impl Into<String>) -> &Self {
+        let mut s = self.state.write().expect("lock poisoned");
+        s.active_shell_html = Some(html.into());
+        self
     }
 
     /// Seed a `Users` row.
@@ -740,5 +748,10 @@ impl SageStore for InMemorySageStore {
             content_type,
             bytes,
         })
+    }
+
+    async fn load_active_shell_html(&self) -> Result<Option<String>, SageDbError> {
+        let s = self.state.read().expect("lock poisoned");
+        Ok(s.active_shell_html.clone())
     }
 }

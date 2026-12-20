@@ -24,6 +24,9 @@ pub enum LintSeverity {
 }
 
 /// Single diagnostic finding produced by [`lint_tutorial_markdown`].
+///
+/// `line` is 1-based. `column` and `end_column`, when present, are 1-based UTF-16
+/// code unit columns (`end_column` exclusive) matching VS Code `Range` semantics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LintFinding {
@@ -32,8 +35,34 @@ pub struct LintFinding {
     pub slug: String,
     pub file: String,
     pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<usize>,
     pub message: String,
     pub excerpt: String,
+}
+
+fn byte_span_to_utf16_cols(
+    line: &str,
+    start_byte: usize,
+    end_byte: usize,
+) -> (Option<usize>, Option<usize>) {
+    let clamped_start = start_byte.min(line.len());
+    let clamped_end = end_byte.min(line.len()).max(clamped_start);
+    let col = line[..clamped_start].encode_utf16().count() + 1;
+    let end_col = col + line[clamped_start..clamped_end].encode_utf16().count();
+    (Some(col), Some(end_col))
+}
+
+fn full_line_utf16_cols(line: &str) -> (Option<usize>, Option<usize>) {
+    let trimmed_start = line.len() - line.trim_start().len();
+    let trimmed_end = line.trim_end().len();
+    if trimmed_end > trimmed_start {
+        byte_span_to_utf16_cols(line, trimmed_start, trimmed_end)
+    } else {
+        (Some(1), Some(line.encode_utf16().count() + 1))
+    }
 }
 
 static FENCE_DELIM_RE: LazyLock<Regex> =
@@ -211,12 +240,19 @@ fn rule_indented_numbered_list_item(
                 && indent - top.base_indent >= 2
                 && num == top.last_num + 1
             {
+                let (column, end_column) = byte_span_to_utf16_cols(
+                    line,
+                    caps.get(2).map_or(0, |m| m.start()),
+                    caps.get(0).map_or(line.len(), |m| m.end()),
+                );
                 out.push(LintFinding {
                     rule: "indented-numbered-list-item".to_string(),
                     severity: LintSeverity::Warning,
                     slug: slug.to_string(),
                     file: file.to_string(),
                     line: i + 1,
+                    column,
+                    end_column,
                     message: format!(
                         "Item `{num}.` indented {indent} columns; sibling `{}.` is at column {}. CommonMark will nest it as a separate <ol start=\"{num}\">.",
                         top.last_num, top.base_indent
@@ -250,12 +286,15 @@ fn rule_fence_indent_discipline(
         if !matches!(classes[i].kind, LineKind::Code | LineKind::Html) {
             continue;
         }
+        let (column, end_column) = full_line_utf16_cols(line);
         out.push(LintFinding {
             rule: "fence-indent-discipline".to_string(),
             severity: LintSeverity::Error,
             slug: slug.to_string(),
             file: file.to_string(),
             line: i + 1,
+            column,
+            end_column,
             message: "Heading swallowed by an unterminated/drifted code fence — it will not render as a step. Fix the enclosing ``` fence indentation (align opener/closer, body no shallower).".to_string(),
             excerpt: truncate_chars(line.trim(), 100),
         });
@@ -274,6 +313,8 @@ fn rule_iframe_non_allowlisted_host(
             continue;
         }
         for caps in IFRAME_SRC_RE.captures_iter(line) {
+            let full = caps.get(0).unwrap();
+            let (column, end_column) = byte_span_to_utf16_cols(line, full.start(), full.end());
             let src = &caps[1];
             let Ok(parsed) = Url::parse(src) else {
                 out.push(LintFinding {
@@ -282,6 +323,8 @@ fn rule_iframe_non_allowlisted_host(
                     slug: slug.to_string(),
                     file: file.to_string(),
                     line: i + 1,
+                    column,
+                    end_column,
                     message: format!(
                         "Malformed iframe src \"{src}\" — sanitizer will silently strip this iframe."
                     ),
@@ -297,6 +340,8 @@ fn rule_iframe_non_allowlisted_host(
                     slug: slug.to_string(),
                     file: file.to_string(),
                     line: i + 1,
+                    column,
+                    end_column,
                     message: format!(
                         "iframe src host \"{host}\" is not on the allowlist ({}). Sanitizer will silently strip this iframe.",
                         ALLOWED_IFRAME_HOSTNAMES.join(", ")
@@ -365,12 +410,16 @@ fn rule_author_name_without_profile(
 
     let anchor_idx = author_profile_line.or(author_name_line).unwrap_or(fm_start);
     let saw_profile_key = author_profile_line.is_some();
+    let anchor_line = raw_lines.get(anchor_idx).copied().unwrap_or("");
+    let (column, end_column) = full_line_utf16_cols(anchor_line);
     out.push(LintFinding {
         rule: "author-name-without-profile".to_string(),
         severity: LintSeverity::Warning,
         slug: slug.to_string(),
         file: file.to_string(),
         line: anchor_idx + 1,
+        column,
+        end_column,
         message: format!(
             "author_name \"{author_name}\" has no author_profile ({}). Add \"author_profile: https://github.com/<login>\" so the byline can show the author's avatar and link.",
             if saw_profile_key {
@@ -379,7 +428,7 @@ fn rule_author_name_without_profile(
                 "key absent"
             }
         ),
-        excerpt: truncate_chars(raw_lines.get(anchor_idx).copied().unwrap_or(""), 100),
+        excerpt: truncate_chars(anchor_line, 100),
     });
 }
 
@@ -389,18 +438,18 @@ fn rule_directive_unknown(slug: &str, file: &str, lines: &[&str], out: &mut Vec<
     if let Ok((_, warnings)) = parse_directives(&md, slug) {
         for w in warnings {
             if w.code == "directive/unknown" {
+                let line_str = lines.get(w.line.saturating_sub(1)).copied().unwrap_or("");
+                let (column, end_column) = full_line_utf16_cols(line_str);
                 out.push(LintFinding {
                     rule: "directive-unknown".to_string(),
                     severity: LintSeverity::Warning,
                     slug: slug.to_string(),
                     file: file.to_string(),
                     line: w.line,
+                    column,
+                    end_column,
                     message: w.message,
-                    excerpt: lines
-                        .get(w.line.saturating_sub(1))
-                        .copied()
-                        .unwrap_or("")
-                        .to_string(),
+                    excerpt: line_str.to_string(),
                 });
             }
         }
@@ -426,15 +475,20 @@ fn rule_deprecated_cli(slug: &str, file: &str, raw_lines: &[&str], out: &mut Vec
         if !in_fence || !SHELL_LANG_RE.is_match(&fence_lang) {
             continue;
         }
-        let stripped = PROMPT_PREFIX_RE.replace(raw, "");
+        let prefix_len = PROMPT_PREFIX_RE.find(raw).map_or(0, |m| m.end());
+        let stripped = &raw[prefix_len..];
         for dep in CLI_DEPRECATIONS.iter() {
-            if dep.re.is_match(&stripped) {
+            if let Some(m) = dep.re.find(stripped) {
+                let (column, end_column) =
+                    byte_span_to_utf16_cols(raw, prefix_len + m.start(), prefix_len + m.end());
                 out.push(LintFinding {
                     rule: "deprecated-cli".to_string(),
                     severity: LintSeverity::Warning,
                     slug: slug.to_string(),
                     file: file.to_string(),
                     line: i + 1,
+                    column,
+                    end_column,
                     message: format!(
                         "{} Replacement: {} Docs: {}",
                         dep.message, dep.replacement, dep.docs
@@ -462,13 +516,19 @@ fn rule_author_notes_in_prod(
         if fenced.contains(&i) {
             continue;
         }
-        if line.contains("%%") {
+        if let Some(idx) = line.find("%%") {
+            let end_idx = line[idx + 2..]
+                .find("%%")
+                .map_or(idx + 2, |rel| idx + 2 + rel + 2);
+            let (column, end_column) = byte_span_to_utf16_cols(line, idx, end_idx);
             out.push(LintFinding {
                 rule: "author-notes-in-prod-source".to_string(),
                 severity: LintSeverity::Warning,
                 slug: slug.to_string(),
                 file: file.to_string(),
                 line: i + 1,
+                column,
+                end_column,
                 message:
                     "Author note (`%% … %%`) found in PROD source. Remove before promoting to PROD."
                         .to_string(),
@@ -491,12 +551,15 @@ fn rule_qa_only_in_prod(
     }
     for (i, &line) in raw_lines.iter().enumerate() {
         if line.starts_with(":::qa-only") {
+            let (column, end_column) = full_line_utf16_cols(line);
             out.push(LintFinding {
                 rule: "qa-only-in-prod-source".to_string(),
                 severity: LintSeverity::Warning,
                 slug: slug.to_string(),
                 file: file.to_string(),
                 line: i + 1,
+                column,
+                end_column,
                 message: "`:::qa-only` block found in PROD source. Resolve or remove before promoting to PROD.".to_string(),
                 excerpt: line.trim().to_string(),
             });
@@ -517,12 +580,15 @@ fn rule_promotion_warning_in_prod(
     }
     for (i, &line) in raw_lines.iter().enumerate() {
         if line.starts_with(":::promotion-warning") {
+            let (column, end_column) = full_line_utf16_cols(line);
             out.push(LintFinding {
                 rule: "promotion-warning-in-prod-source".to_string(),
                 severity: LintSeverity::Notice,
                 slug: slug.to_string(),
                 file: file.to_string(),
                 line: i + 1,
+                column,
+                end_column,
                 message: "`:::promotion-warning` block found in PROD source. Resolve the flagged concern and remove the block before promoting to PROD.".to_string(),
                 excerpt: line.trim().to_string(),
             });
@@ -543,7 +609,12 @@ fn rule_directive_suggest_ui(
             continue;
         }
         for caps in SUGGEST_UI_RE.captures_iter(line) {
+            let full = caps.get(0).unwrap();
             let label = &caps[1];
+            let bold_start = line[full.start()..full.end()]
+                .find("**")
+                .map_or(full.start(), |rel| full.start() + rel);
+            let (column, end_column) = byte_span_to_utf16_cols(line, bold_start, full.end());
             let line_num = i + 1;
             out.push(LintFinding {
                 rule: "directive-suggest-ui".to_string(),
@@ -551,6 +622,8 @@ fn rule_directive_suggest_ui(
                 slug: slug.to_string(),
                 file: file.to_string(),
                 line: line_num,
+                column,
+                end_column,
                 message: format!(
                     "suggest :ui[{label}]{{type=button}} instead of **{label}** (line {line_num} in {slug})"
                 ),
@@ -579,6 +652,7 @@ fn rule_directive_suggest_kbd(
                 continue;
             }
             let matched = m.as_str();
+            let (column, end_column) = byte_span_to_utf16_cols(line, m.start(), m.end());
             let line_num = i + 1;
             out.push(LintFinding {
                 rule: "directive-suggest-kbd".to_string(),
@@ -586,6 +660,8 @@ fn rule_directive_suggest_kbd(
                 slug: slug.to_string(),
                 file: file.to_string(),
                 line: line_num,
+                column,
+                end_column,
                 message: format!(
                     "suggest :kbd[...] for keyboard shortcut \"{matched}\" (line {line_num} in {slug})"
                 ),
@@ -600,12 +676,15 @@ fn rule_branch_syntax(slug: &str, file: &str, normalized: &str, out: &mut Vec<Li
     if let Err(err) = extract_branch_groups(normalized, slug) {
         let line_idx = err.line.saturating_sub(1);
         let excerpt = normalized.split('\n').nth(line_idx).unwrap_or("");
+        let (column, end_column) = full_line_utf16_cols(excerpt);
         out.push(LintFinding {
             rule: "branch-syntax".to_string(),
             severity: LintSeverity::Error,
             slug: slug.to_string(),
             file: file.to_string(),
             line: err.line,
+            column,
+            end_column,
             message: err.message,
             excerpt: truncate_chars(excerpt, 100),
         });

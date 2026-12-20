@@ -2764,12 +2764,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutorials-cds-highlight"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "tutorials-highlight-cds"
 version = "0.1.0"
 dependencies = [
  "clap",
  "rayon",
- "regex",
+ "tutorials-cds-highlight",
 ]
 
 [[package]]
@@ -2935,6 +2942,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tutorials-cds-highlight",
  "tutorials-parser",
  "tutorials-rules-vr",
  "tutorials-shell",
@@ -3010,12 +3018,16 @@ dependencies = [
 name = "tutorials-sage-wasm"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "serde",
  "serde_json",
+ "tutorials-cds-highlight",
  "tutorials-naming",
  "tutorials-parser",
  "tutorials-renderer",
  "tutorials-rules-vr",
+ "tutorials-shell",
+ "wasm-bindgen",
 ]
 
 [[package]]

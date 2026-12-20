@@ -1,0 +1,47 @@
+{
+  "name": "@sap-tutorials/sage-wasm",
+  "version": "0.1.0",
+  "description": "Pure-Rust WebAssembly engine for the SAGE VS Code extension (Aho-Corasick SAP Naming Center auditor, v2 tutorial parser & 12-rule linter, zero-Hugo U1 Object Page preview renderer, rules.vr fingerprinting/sanitization, and CAP CDS syntax highlighting).",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sap-tutorials/tutorials-rs.git",
+    "directory": "npm/sage-wasm"
+  },
+  "homepage": "https://github.com/sap-tutorials/tutorials-rs",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "require": "./index.cjs",
+      "default": "./index.cjs"
+    },
+    "./wasm": "./pkg/tutorials_sage_wasm_bg.wasm"
+  },
+  "files": [
+    "index.cjs",
+    "index.d.ts",
+    "README.md",
+    "pkg/tutorials_sage_wasm.js",
+    "pkg/tutorials_sage_wasm.d.ts",
+    "pkg/tutorials_sage_wasm_bg.wasm",
+    "pkg/tutorials_sage_wasm_bg.wasm.d.ts"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node test/sage-wasm.test.mjs"
+  },
+  "keywords": [
+    "sap",
+    "tutorials",
+    "sage",
+    "vscode",
+    "wasm",
+    "rust",
+    "markdown",
+    "cds"
+  ]
+}
