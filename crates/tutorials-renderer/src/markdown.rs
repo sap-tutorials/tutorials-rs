@@ -1658,8 +1658,28 @@ fn transform_events<'a>(
                 }
 
                 if is_safe_image_url(&src, allow_preview_data_urls) {
-                    let esc_src = escape_html(&src);
-                    let esc_alt = escape_html(alt.trim());
+                    let (final_src, srcset_attr) = if src
+                        .starts_with("https://raw.githubusercontent.com/")
+                    {
+                        let enc: String =
+                            url::form_urlencoded::byte_serialize(src.as_bytes()).collect();
+                        let src_cdn = format!("/img-cdn/?u={enc}&w=1440");
+                        let srcset = format!(
+                            r#" srcset="/img-cdn/?u={enc}&amp;w=480 480w, /img-cdn/?u={enc}&amp;w=960 960w, /img-cdn/?u={enc}&amp;w=1440 1440w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 90vw, 1440px""#
+                        );
+                        (src_cdn, srcset)
+                    } else {
+                        (src.clone(), String::new())
+                    };
+                    let esc_src = escape_html(&final_src);
+                    let trimmed_alt = alt.trim();
+                    let esc_alt = escape_html(trimmed_alt);
+                    let aria_label = if !trimmed_alt.is_empty() && trimmed_alt != "image" {
+                        format!("View larger image: {trimmed_alt}")
+                    } else {
+                        "View larger image".to_owned()
+                    };
+                    let esc_aria = escape_html(&aria_label);
                     let title_attr = if img_title.trim().is_empty() {
                         String::new()
                     } else {
@@ -1667,17 +1687,19 @@ fn transform_events<'a>(
                     };
                     let caption = if !img_title.trim().is_empty() {
                         img_title.trim()
+                    } else if trimmed_alt != "image" {
+                        trimmed_alt
                     } else {
-                        alt.trim()
+                        ""
                     };
                     let html = if !caption.is_empty() {
                         format!(
-                            r#"<figure class="tutorial-figure"><img src="{esc_src}" alt="{esc_alt}"{title_attr} data-zoomable="true" loading="lazy"><figcaption class="tutorial-figcaption">{}</figcaption></figure>"#,
+                            r#"<figure class="tutorial-figure"><img src="{esc_src}"{srcset_attr} alt="{esc_alt}"{title_attr} loading="lazy" decoding="async" data-zoomable="true" tabindex="0" role="button" aria-label="{esc_aria}"><figcaption class="tutorial-figcaption">{}</figcaption></figure>"#,
                             escape_html(caption)
                         )
                     } else {
                         format!(
-                            r#"<img src="{esc_src}" alt=""{title_attr} data-zoomable="true" loading="lazy">"#
+                            r#"<img src="{esc_src}"{srcset_attr} alt="{esc_alt}"{title_attr} loading="lazy" decoding="async" data-zoomable="true" tabindex="0" role="button" aria-label="{esc_aria}">"#
                         )
                     };
                     out.push(Event::InlineHtml(CowStr::Boxed(html.into_boxed_str())));

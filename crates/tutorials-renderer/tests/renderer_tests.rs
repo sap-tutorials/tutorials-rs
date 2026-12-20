@@ -506,9 +506,22 @@ fn markdown_images_links_and_raw_html_security() {
         preview_html
             .contains(r#"<figure class="tutorial-figure"><img src="data:image/png;base64,"#)
     );
-    assert!(preview_html.contains(r#"data-zoomable="true" loading="lazy"><figcaption class="tutorial-figcaption">Diagram Alt</figcaption></figure>"#));
+    assert!(preview_html.contains(r#"loading="lazy" decoding="async" data-zoomable="true" tabindex="0" role="button" aria-label="View larger image: Diagram Alt"><figcaption class="tutorial-figcaption">Diagram Alt</figcaption></figure>"#));
     assert!(!preview_html.contains("data:image/svg"));
     assert!(!preview_html.contains("javascript:"));
+
+    // GitHub raw images rewrite to /img-cdn/?u=...&w=1440 + responsive srcset (Hugo render-image parity)
+    let gh_html = render_step_markdown(
+        "![Step shot](https://raw.githubusercontent.com/sap-tutorials/Tutorials/main/tutorials/a/01.png)",
+        false,
+    );
+    assert!(gh_html.contains(r#"src="/img-cdn/?u=https%3A%2F%2Fraw.githubusercontent.com%2Fsap-tutorials%2FTutorials%2Fmain%2Ftutorials%2Fa%2F01.png&amp;w=1440""#));
+    assert!(gh_html.contains("480w"));
+    assert!(gh_html.contains("960w"));
+    assert!(gh_html.contains("1440w"));
+    assert!(
+        gh_html.contains(r#"sizes="(max-width: 640px) 100vw, (max-width: 1024px) 90vw, 1440px""#)
+    );
 }
 
 #[test]
