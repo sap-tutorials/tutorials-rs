@@ -48,3 +48,7 @@ cargo fmt --all -- --check
 ## Cloud Foundry Deployment
 
 See `mta/tutorials-publisher/mta.yaml` for the standalone `binary_buildpack` (`cflinuxfs5`, 256M RAM) MTA descriptor.
+
+## Licensing
+
+Copyright 2026 SAP SE or an SAP affiliate company and tutorials-rs contributors. Please see our [LICENSE](LICENSE) for copyright and license information. Detailed information including third-party components and their licensing/copyright information is available [via the REUSE tool](https://api.reuse.software/info/github.com/sap-tutorials/tutorials-rs).
