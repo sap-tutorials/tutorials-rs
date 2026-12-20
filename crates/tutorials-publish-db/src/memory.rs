@@ -4,7 +4,8 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, RevertRecord, TutorialMetadataInput,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, RevertRecord,
+    TutorialMetadataInput,
 };
 use crate::sql::{
     CONCEPT_DIGEST_PROBES, LOCK_NAME, compute_digest_from_probe_results,
@@ -89,6 +90,7 @@ struct MemoryState {
     channels: Vec<ChannelDetailInput>,
     concept_digest_override: Option<String>,
     cache_generation: u64,
+    publish_monitor_runs: Vec<PublishMonitorRunInput>,
 }
 
 impl MemoryState {
@@ -879,9 +881,33 @@ impl PublishStore for InMemoryPublishStore {
         Ok(())
     }
 
+    async fn record_publish_monitor_run(
+        &self,
+        input: PublishMonitorRunInput,
+    ) -> Result<String, PublishDbError> {
+        let mut st = self.state.write().await;
+        if let Some(existing) = st
+            .publish_monitor_runs
+            .iter_mut()
+            .find(|r| r.github_run_id == input.github_run_id)
+        {
+            *existing = input;
+        } else {
+            st.publish_monitor_runs.push(input);
+        }
+        Ok(Uuid::new_v4().to_string())
+    }
+
     async fn health_check(&self) -> Result<(), PublishDbError> {
         let _ = self.state.read().await;
         Ok(())
+    }
+}
+
+impl InMemoryPublishStore {
+    /// Return all recorded `ContentPublishRuns` entries (for unit/integration tests).
+    pub async fn publish_monitor_runs(&self) -> Vec<PublishMonitorRunInput> {
+        self.state.read().await.publish_monitor_runs.clone()
     }
 }
 

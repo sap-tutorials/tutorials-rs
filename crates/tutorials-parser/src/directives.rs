@@ -192,7 +192,12 @@ fn resolve_src(src: &str, repo: &str, branch: &str, slug: &str) -> String {
         return src.to_string();
     }
     let clean = src.strip_prefix("./").unwrap_or(src);
-    format!("{RAW_BASE_URL}/sap-tutorials/{repo}/{branch}/tutorials/{slug}/{clean}")
+    let repo_path = if repo.contains('/') {
+        repo.to_string()
+    } else {
+        format!("sap-tutorials/{repo}")
+    };
+    format!("{RAW_BASE_URL}/{repo_path}/{branch}/tutorials/{slug}/{clean}")
 }
 
 fn split_attr_tokens(raw: &str) -> Vec<String> {

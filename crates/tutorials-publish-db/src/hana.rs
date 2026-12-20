@@ -8,7 +8,8 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, RevertRecord, TutorialMetadataInput,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, RevertRecord,
+    TutorialMetadataInput, build_preview_urls_json,
 };
 use crate::sql::{
     BLOB_BATCH_SIZE, CONCEPT_DIGEST_PROBES, LOCK_NAME, RawLiveTag, SQL_CHUNK_SIZE,
@@ -2606,6 +2607,265 @@ impl PublishStore for HanaPublishStore {
         Ok(())
     }
 
+    async fn record_publish_monitor_run(
+        &self,
+        input: PublishMonitorRunInput,
+    ) -> Result<String, PublishDbError> {
+        let github_run_id = truncate_chars(input.github_run_id.trim(), 64);
+        if github_run_id.is_empty() {
+            return Err(PublishDbError::BadInput(
+                "githubRunId is required for ContentPublishRuns".into(),
+            ));
+        }
+
+        let p = validated_table_prefix(&self.config.namespace)?;
+        let conn = self.pool.get().await?;
+
+        let channel = match input.channel.trim().to_ascii_lowercase().as_str() {
+            "qa" => "qa",
+            "dev" => "dev",
+            _ => "prod",
+        };
+        let status = match input.status.trim().to_ascii_uppercase().as_str() {
+            "QUEUED" => "QUEUED",
+            "RUNNING" => "RUNNING",
+            "SUCCESS" => "SUCCESS",
+            "PARTIAL" => "PARTIAL",
+            "FAILED" => "FAILED",
+            "CANCELLED" => "CANCELLED",
+            _ => "SUCCESS",
+        };
+        let slugs_norm: Vec<String> = input
+            .slugs
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .take(500)
+            .collect();
+        let slugs_json = serde_json::to_string(&slugs_norm).unwrap_or_else(|_| "[]".to_owned());
+        let slug_count = slugs_norm.len() as i32;
+        let preview_urls_json = build_preview_urls_json(&slugs_norm, channel);
+        let github_run_url = sanitize_https_url(input.github_run_url.as_deref(), 500);
+        let pr_url = sanitize_https_url(input.pr_url.as_deref(), 500);
+        let duration_ms = input.duration_ms.max(0);
+        let duration_secs = duration_ms / 1000;
+        let progress_pct = input.progress_pct.clamp(0, 100);
+        let error_count = input.error_count.max(0);
+        let published_count = input.published_count.max(0);
+
+        let find_sql =
+            format!(r#"SELECT TOP 1 "ID" FROM "{p}_CONTENTPUBLISHRUNS" WHERE "GITHUBRUNID" = ?"#);
+        let mut rs = exec_query_params(
+            &conn,
+            &find_sql,
+            vec![HdbValue::STRING(github_run_id.clone())],
+        )
+        .await?;
+        let existing_id = match rs.next_row().await? {
+            Some(row) => next_opt_string(&mut row.into_iter()).await?,
+            None => None,
+        };
+        drop(rs);
+
+        let run_id = if let Some(id) = existing_id {
+            let upd_sql = format!(
+                r#"UPDATE "{p}_CONTENTPUBLISHRUNS" SET "GITHUBRUNNUMBER" = COALESCE(?, "GITHUBRUNNUMBER"), "GITHUBRUNURL" = COALESCE(?, "GITHUBRUNURL"), "WORKFLOWNAME" = ?, "CHANNEL" = ?, "MODE" = ?, "TRIGGEREVENT" = ?, "TRIGGERSOURCE" = ?, "STATUS" = ?, "PROGRESSPCT" = ?, "CURRENTPHASE" = ?, "PHASELABEL" = ?, "SLUGS" = ?, "SLUGCOUNT" = ?, "PUBLISHEDCOUNT" = ?, "ERRORCOUNT" = ?, "SOURCEREPO" = COALESCE(?, "SOURCEREPO"), "SOURCEREF" = COALESCE(?, "SOURCEREF"), "PRNUMBER" = COALESCE(?, "PRNUMBER"), "PRURL" = COALESCE(?, "PRURL"), "ACTOR" = COALESCE(?, "ACTOR"), "INITIATOR" = ?, "MANIFESTVERSION" = COALESCE(?, "MANIFESTVERSION"), "PREVIEWURLS" = ?, "SUMMARY" = ?, "ERRORSUMMARY" = ?, "FINISHEDAT" = CURRENT_UTCTIMESTAMP, "DURATIONMS" = ?, "LASTHEARTBEATAT" = CURRENT_UTCTIMESTAMP, "MODIFIEDAT" = CURRENT_UTCTIMESTAMP WHERE "ID" = ?"#
+            );
+            exec_dml_params(
+                &conn,
+                &upd_sql,
+                vec![
+                    opt_i32_val(input.github_run_number),
+                    opt_str_val(github_run_url.as_deref()),
+                    HdbValue::STRING(truncate_chars(&input.workflow_name, 120)),
+                    HdbValue::STRING(channel.to_owned()),
+                    HdbValue::STRING(truncate_chars(&input.mode, 25)),
+                    HdbValue::STRING(truncate_chars(&input.trigger_event, 40)),
+                    HdbValue::STRING(truncate_chars(&input.trigger_source, 255)),
+                    HdbValue::STRING(status.to_owned()),
+                    HdbValue::INT(progress_pct),
+                    HdbValue::STRING(truncate_chars(&input.current_phase, 60)),
+                    HdbValue::STRING(truncate_chars(&input.phase_label, 200)),
+                    HdbValue::STRING(slugs_json),
+                    HdbValue::INT(slug_count),
+                    HdbValue::INT(published_count),
+                    HdbValue::INT(error_count),
+                    opt_str_val(
+                        input
+                            .source_repo
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 200))
+                            .as_deref(),
+                    ),
+                    opt_str_val(
+                        input
+                            .source_ref
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 120))
+                            .as_deref(),
+                    ),
+                    opt_i32_val(input.pr_number),
+                    opt_str_val(pr_url.as_deref()),
+                    opt_str_val(
+                        input
+                            .actor
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 120))
+                            .as_deref(),
+                    ),
+                    HdbValue::STRING(truncate_chars(&input.initiator, 255)),
+                    opt_i32_val(input.manifest_version),
+                    HdbValue::STRING(preview_urls_json),
+                    opt_str_val(
+                        input
+                            .summary
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 2000))
+                            .as_deref(),
+                    ),
+                    opt_str_val(
+                        input
+                            .error_summary
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 2000))
+                            .as_deref(),
+                    ),
+                    HdbValue::INT(duration_ms),
+                    HdbValue::STRING(id.clone()),
+                ],
+            )
+            .await?;
+            id
+        } else {
+            let id = Uuid::new_v4().to_string();
+            let ins_sql = format!(
+                r#"INSERT INTO "{p}_CONTENTPUBLISHRUNS" ("ID", "GITHUBRUNID", "GITHUBRUNNUMBER", "GITHUBRUNURL", "WORKFLOWNAME", "CHANNEL", "MODE", "TRIGGEREVENT", "TRIGGERSOURCE", "STATUS", "PROGRESSPCT", "CURRENTPHASE", "PHASELABEL", "SLUGS", "SLUGCOUNT", "PUBLISHEDCOUNT", "ERRORCOUNT", "SOURCEREPO", "SOURCEREF", "PRNUMBER", "PRURL", "ACTOR", "INITIATOR", "MANIFESTVERSION", "PREVIEWURLS", "SUMMARY", "ERRORSUMMARY", "STARTEDAT", "FINISHEDAT", "DURATIONMS", "LASTHEARTBEATAT", "CREATEDAT", "MODIFIEDAT") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ADD_SECONDS(CURRENT_UTCTIMESTAMP, ?), CURRENT_UTCTIMESTAMP, ?, CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP, CURRENT_UTCTIMESTAMP)"#
+            );
+            exec_dml_params(
+                &conn,
+                &ins_sql,
+                vec![
+                    HdbValue::STRING(id.clone()),
+                    HdbValue::STRING(github_run_id),
+                    opt_i32_val(input.github_run_number),
+                    opt_str_val(github_run_url.as_deref()),
+                    HdbValue::STRING(truncate_chars(&input.workflow_name, 120)),
+                    HdbValue::STRING(channel.to_owned()),
+                    HdbValue::STRING(truncate_chars(&input.mode, 25)),
+                    HdbValue::STRING(truncate_chars(&input.trigger_event, 40)),
+                    HdbValue::STRING(truncate_chars(&input.trigger_source, 255)),
+                    HdbValue::STRING(status.to_owned()),
+                    HdbValue::INT(progress_pct),
+                    HdbValue::STRING(truncate_chars(&input.current_phase, 60)),
+                    HdbValue::STRING(truncate_chars(&input.phase_label, 200)),
+                    HdbValue::STRING(slugs_json),
+                    HdbValue::INT(slug_count),
+                    HdbValue::INT(published_count),
+                    HdbValue::INT(error_count),
+                    opt_str_val(
+                        input
+                            .source_repo
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 200))
+                            .as_deref(),
+                    ),
+                    opt_str_val(
+                        input
+                            .source_ref
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 120))
+                            .as_deref(),
+                    ),
+                    opt_i32_val(input.pr_number),
+                    opt_str_val(pr_url.as_deref()),
+                    opt_str_val(
+                        input
+                            .actor
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 120))
+                            .as_deref(),
+                    ),
+                    HdbValue::STRING(truncate_chars(&input.initiator, 255)),
+                    opt_i32_val(input.manifest_version),
+                    HdbValue::STRING(preview_urls_json),
+                    opt_str_val(
+                        input
+                            .summary
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 2000))
+                            .as_deref(),
+                    ),
+                    opt_str_val(
+                        input
+                            .error_summary
+                            .as_deref()
+                            .map(|s| truncate_chars(s, 2000))
+                            .as_deref(),
+                    ),
+                    HdbValue::INT(-duration_secs),
+                    HdbValue::INT(duration_ms),
+                ],
+            )
+            .await?;
+            id
+        };
+
+        if !input.logs.is_empty() {
+            let max_seq_sql = format!(
+                r#"SELECT COALESCE(MAX("SEQ"), 0) FROM "{p}_CONTENTPUBLISHRUNLOGS" WHERE "RUN_ID" = ?"#
+            );
+            let mut rs =
+                exec_query_params(&conn, &max_seq_sql, vec![HdbValue::STRING(run_id.clone())])
+                    .await?;
+            let mut next_seq = match rs.next_row().await? {
+                Some(row) => next_opt_i32(&mut row.into_iter()).await?.unwrap_or(0) + 1,
+                None => 1,
+            };
+            drop(rs);
+
+            let ins_log_sql = format!(
+                r#"INSERT INTO "{p}_CONTENTPUBLISHRUNLOGS" ("ID", "RUN_ID", "SEQ", "TIMESTAMP", "PHASE", "LEVEL", "SLUG", "MESSAGE", "DETAILS") VALUES (?, ?, ?, CURRENT_UTCTIMESTAMP, ?, ?, ?, ?, ?)"#
+            );
+            for entry in input.logs.iter().take(200) {
+                let level = match entry.level.trim().to_ascii_uppercase().as_str() {
+                    "ERROR" => "ERROR",
+                    "WARN" => "WARN",
+                    _ => "INFO",
+                };
+                exec_dml_params(
+                    &conn,
+                    &ins_log_sql,
+                    vec![
+                        HdbValue::STRING(Uuid::new_v4().to_string()),
+                        HdbValue::STRING(run_id.clone()),
+                        HdbValue::INT(next_seq),
+                        HdbValue::STRING(truncate_chars(&entry.phase, 60)),
+                        HdbValue::STRING(level.to_owned()),
+                        opt_str_val(
+                            entry
+                                .slug
+                                .as_deref()
+                                .map(|s| truncate_chars(&s.trim().to_ascii_lowercase(), 255))
+                                .as_deref(),
+                        ),
+                        HdbValue::STRING(truncate_chars(&entry.message, 2000)),
+                        opt_str_val(
+                            entry
+                                .details
+                                .as_deref()
+                                .map(|s| truncate_chars(s, 32000))
+                                .as_deref(),
+                        ),
+                    ],
+                )
+                .await?;
+                next_seq += 1;
+            }
+        }
+
+        Ok(run_id)
+    }
+
     async fn health_check(&self) -> Result<(), PublishDbError> {
         let conn = self.pool.get().await?;
         if conn.ping().await {
@@ -2615,6 +2875,19 @@ impl PublishStore for HanaPublishStore {
                 "HANA ping (SELECT 1 FROM DUMMY) failed".to_owned(),
             ))
         }
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn sanitize_https_url(raw: Option<&str>, max_len: usize) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.starts_with("https://") && trimmed.len() > "https://".len() {
+        Some(truncate_chars(trimmed, max_len))
+    } else {
+        None
     }
 }
 

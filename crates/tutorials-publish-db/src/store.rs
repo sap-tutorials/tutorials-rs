@@ -3,7 +3,7 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -73,6 +73,15 @@ pub trait PublishStore: Send + Sync {
         session_id: &str,
         reason: Option<&str>,
     ) -> Result<(), PublishDbError>;
+
+    /// Upsert a `ContentPublishRuns` row (by `githubRunId`) and append `ContentPublishRunLogs`
+    /// so Admin-UI Content Publish Monitor and SAGE reflect server-side webhook rebuilds (#3447).
+    async fn record_publish_monitor_run(
+        &self,
+        _input: PublishMonitorRunInput,
+    ) -> Result<String, PublishDbError> {
+        Ok(String::new())
+    }
 
     /// Verify underlying storage connectivity.
     async fn health_check(&self) -> Result<(), PublishDbError>;

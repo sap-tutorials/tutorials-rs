@@ -644,4 +644,15 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
         html.contains(r#"<span class="tut-ui tut-ui--button" data-ui-type="button">Create</span>"#)
     );
     assert!(html.contains(r#"https://developers.sap.com/tutorials/cap-webhook/"#));
+
+    // Verify ContentPublishRuns + ContentPublishRunLogs were recorded for Admin-UI & SAGE!
+    let monitor_runs = store.publish_monitor_runs().await;
+    assert_eq!(monitor_runs.len(), 1);
+    assert_eq!(monitor_runs[0].github_run_id, "webhook-v1");
+    assert_eq!(monitor_runs[0].status, "SUCCESS");
+    assert_eq!(monitor_runs[0].channel, "prod");
+    assert_eq!(monitor_runs[0].trigger_source, "rust-webhook");
+    assert_eq!(monitor_runs[0].manifest_version, Some(1));
+    assert_eq!(monitor_runs[0].slugs, vec!["cap-webhook".to_owned()]);
+    assert!(!monitor_runs[0].logs.is_empty());
 }

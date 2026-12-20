@@ -272,7 +272,7 @@ pub fn build_tutorials_merge_sql(namespace: &str, count: usize) -> String {
     let p = table_prefix(namespace);
     let source = (0..count)
         .map(|_| {
-            r#"SELECT ? AS "ID", ? AS "SLUG", ? AS "TITLE", ? AS "DESCRIPTION", ? AS "AVERAGETIMETOCOMPLETE", ? AS "EXPERIENCETAG", ? AS "PRIMARYTAG", ? AS "STEPCOUNT", ? AS "OPTIONALSTEPS", ? AS "VISIBILITY", ? AS "STATUS", ? AS "LEGACYID" FROM DUMMY"#
+            r#"SELECT ? AS "ID", ? AS "SLUG", ? AS "TITLE", ? AS "DESCRIPTION", CAST(? AS INTEGER) AS "AVERAGETIMETOCOMPLETE", ? AS "EXPERIENCETAG", ? AS "PRIMARYTAG", CAST(? AS INTEGER) AS "STEPCOUNT", CAST(? AS INTEGER) AS "OPTIONALSTEPS", ? AS "VISIBILITY", ? AS "STATUS", CAST(? AS INTEGER) AS "LEGACYID" FROM DUMMY"#
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");

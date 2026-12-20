@@ -29,16 +29,11 @@ fn main() {
     let code_re = Regex::new(r"<pre\b").unwrap();
 
     let mut pairs: Vec<(String, PathBuf, Option<PathBuf>, PathBuf)> = Vec::new();
-    let mut stack = vec![cache_dir];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
+    if let Ok(entries) = fs::read_dir(&cache_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("md")
+            if p.is_file()
+                && p.extension().and_then(|e| e.to_str()) == Some("md")
                 && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
             {
                 let slug = stem.to_ascii_lowercase();
@@ -46,7 +41,7 @@ fn main() {
                 if hugo_html.is_file() {
                     let rules = p
                         .parent()
-                        .map(|d| d.join("rules.vr"))
+                        .map(|d| d.join(format!("{slug}.vr")))
                         .filter(|r| r.is_file());
                     pairs.push((slug, p, rules, hugo_html));
                 }
