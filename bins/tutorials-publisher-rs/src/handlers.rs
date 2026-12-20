@@ -32,7 +32,11 @@ use tutorials_publish_db::{
     PublishMonitorLogEntry, PublishMonitorRunInput, PublishStore, StepMetadata,
     TutorialMetadataInput,
 };
-use tutorials_renderer::{RelatedTutorialCard, TutorialRenderOptions, render_tutorial_full_doc};
+use tutorials_renderer::{
+    LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, RelatedTutorialCard, SitemapEntry,
+    SitemapKind, TutorialRenderOptions, generate_llms_full_txt, generate_llms_txt,
+    generate_sitemap_xml, render_standalone_preview_html, render_tutorial_full_doc,
+};
 use tutorials_shell::{compute_phase_token, shell_hash};
 use tutorials_webhook::{
     GitHubSourceFetcher, RebuildScope, parse_github_push_webhook, parse_repository_dispatch,
@@ -1325,6 +1329,307 @@ pub async fn webhook_tutorial_updated_handler(
         })),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRenderRequest {
+    pub markdown: String,
+    #[serde(default)]
+    pub rules_vr: Option<String>,
+}
+
+/// `POST /content/preview/render` — zero-Hugo tutorial preview renderer for QA / SAGE (#3530).
+///
+/// Authenticated via `CONTENT_API_KEY`. Renders full SAP Horizon `__shell__` HTML in `< 15ms`
+/// without spawning Hugo or mounting the 248 MB `hugo/static` scaffold.
+pub async fn preview_render_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PreviewRenderRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers).await {
+        return resp;
+    }
+    let started = Instant::now();
+    if req.markdown.trim().is_empty() {
+        return (
+            StatusCode::OK,
+            [
+                ("content-type", "text/html; charset=utf-8"),
+                ("x-render-engine", "tutorials-renderer-rs"),
+            ],
+            r#"<!doctype html><html><head><title>Preview error</title></head><body><section style="padding:2rem"><h1>Preview error</h1><pre style="white-space:pre-wrap">Markdown payload is empty.</pre></section></body></html>"#.to_owned(),
+        )
+            .into_response();
+    }
+
+    let compose_opts = ComposeOptions {
+        slug: "__preview__".to_owned(),
+        channel: Channel::Preview,
+        repo_name: None,
+        branch: None,
+        allow_preview_data_urls: true,
+    };
+    let composed = match compose_tutorial(&req.markdown, req.rules_vr.as_deref(), &compose_opts) {
+        Ok(c) => c,
+        Err(err) => {
+            let escaped = tutorials_renderer::escape_html(&err.to_string());
+            return (
+                StatusCode::OK,
+                [
+                    ("content-type", "text/html; charset=utf-8"),
+                    ("x-render-engine", "tutorials-renderer-rs"),
+                ],
+                format!(r#"<!doctype html><html><head><title>Preview parse error</title></head><body><section style="padding:2rem"><h1>Preview parse error</h1><pre style="white-space:pre-wrap">{escaped}</pre></section></body></html>"#),
+            )
+                .into_response();
+        }
+    };
+
+    let render_opts = TutorialRenderOptions {
+        allow_preview_data_urls: true,
+        include_vue_mounts: true,
+        mission_slug: None,
+        is_preview: true,
+        related_tutorials: Vec::new(),
+    };
+    let active_shell = state
+        .store
+        .load_active_shell()
+        .await
+        .ok()
+        .flatten()
+        .map(|(_, s)| s);
+
+    let mut html = if let Some(ref shell) = active_shell {
+        render_tutorial_full_doc(&composed, shell, &render_opts).full_html
+    } else {
+        render_standalone_preview_html(&composed, &render_opts)
+    };
+
+    if !html.contains(r#"data-preview="true""#)
+        && let Some(pos) = html.find("<html")
+        && let Some(end) = html[pos..].find('>')
+    {
+        html.insert_str(pos + end, r#" data-preview="true""#);
+    }
+    if let Some(ref vr) = req.rules_vr
+        && !vr.trim().is_empty()
+    {
+        let safe_vr = vr.replace("</script>", "<\\/script>");
+        let script_tag =
+            format!(r#"<script id="rules-vr-source" type="text/plain">{safe_vr}</script>"#);
+        if let Some(pos) = html.rfind("</body>") {
+            html.insert_str(pos, &script_tag);
+        } else {
+            html.push_str(&script_tag);
+        }
+    }
+
+    let ms = started.elapsed().as_millis().to_string();
+    let mut resp = (StatusCode::OK, html).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        "x-render-engine",
+        axum::http::HeaderValue::from_static("tutorials-renderer-rs"),
+    );
+    if let Ok(hv) = axum::http::HeaderValue::from_str(&ms) {
+        resp.headers_mut().insert("x-render-ms", hv);
+    }
+    resp
+}
+
+fn seo_origin() -> String {
+    std::env::var("PUBLIC_PORTAL_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://developers.sap.com".to_owned())
+}
+
+/// `GET /content/feeds/sitemap.xml` — direct-from-HANA `< 200ms` sitemap generator (#3530).
+pub async fn feed_sitemap_xml_handler(State(state): State<AppState>) -> Response {
+    let started = Instant::now();
+    let rows = match state.store.load_seo_feed_rows().await {
+        Ok(r) => r,
+        Err(err) => return db_error_response(err),
+    };
+    let mut entries = vec![
+        SitemapEntry {
+            path: "/".into(),
+            kind: SitemapKind::Homepage,
+            lastmod: None,
+            is_private: false,
+        },
+        SitemapEntry {
+            path: "/tutorials/".into(),
+            kind: SitemapKind::Other,
+            lastmod: None,
+            is_private: false,
+        },
+        SitemapEntry {
+            path: "/missions/".into(),
+            kind: SitemapKind::Other,
+            lastmod: None,
+            is_private: false,
+        },
+        SitemapEntry {
+            path: "/concepts/".into(),
+            kind: SitemapKind::Other,
+            lastmod: None,
+            is_private: false,
+        },
+        SitemapEntry {
+            path: "/topics/".into(),
+            kind: SitemapKind::Other,
+            lastmod: None,
+            is_private: false,
+        },
+        SitemapEntry {
+            path: "/channels/".into(),
+            kind: SitemapKind::Other,
+            lastmod: None,
+            is_private: false,
+        },
+    ];
+    for t in rows.tutorials {
+        entries.push(SitemapEntry {
+            path: format!("/tutorials/{}/", t.slug),
+            kind: SitemapKind::Tutorial,
+            lastmod: t.lastmod,
+            is_private: false,
+        });
+    }
+    for m in rows.missions {
+        entries.push(SitemapEntry {
+            path: format!("/tutorials/{}/", m.slug),
+            kind: SitemapKind::Mission,
+            lastmod: m.lastmod,
+            is_private: false,
+        });
+    }
+    for g in rows.groups {
+        entries.push(SitemapEntry {
+            path: format!("/tutorials/{}/", g.slug),
+            kind: SitemapKind::Group,
+            lastmod: g.lastmod,
+            is_private: false,
+        });
+    }
+    for c in rows.concepts {
+        entries.push(SitemapEntry {
+            path: format!("/concepts/{}/", c.slug),
+            kind: SitemapKind::Other,
+            lastmod: c.lastmod,
+            is_private: false,
+        });
+    }
+    for ch in rows.channels {
+        entries.push(SitemapEntry {
+            path: format!("/channels/{}/", ch.slug),
+            kind: SitemapKind::Other,
+            lastmod: ch.lastmod,
+            is_private: false,
+        });
+    }
+
+    let xml = generate_sitemap_xml(&seo_origin(), &entries);
+    let ms = started.elapsed().as_millis().to_string();
+    let mut resp = (StatusCode::OK, xml).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    if let Ok(hv) = axum::http::HeaderValue::from_str(&ms) {
+        resp.headers_mut().insert("x-generation-ms", hv);
+    }
+    resp
+}
+
+/// `GET /content/feeds/llms.txt` — direct-from-HANA `< 200ms` LLM index (#3530).
+pub async fn feed_llms_txt_handler(State(state): State<AppState>) -> Response {
+    let started = Instant::now();
+    let rows = match state.store.load_seo_feed_rows().await {
+        Ok(r) => r,
+        Err(err) => return db_error_response(err),
+    };
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for t in &rows.tutorials {
+        let key = t.primary_tag.trim();
+        if !key.is_empty() {
+            *counts.entry(key.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let mut categories: Vec<LlmsCategoryCount> = counts
+        .into_iter()
+        .map(|(tag, count)| {
+            let label = tag.split('>').next_back().unwrap_or(&tag).replace('-', " ");
+            let slug = tutorials_publish_db::slugify_topic(&tag);
+            LlmsCategoryCount { slug, label, count }
+        })
+        .collect();
+    categories.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.slug.cmp(&b.slug)));
+    categories.truncate(40);
+
+    let txt = generate_llms_txt(&LlmsIndexInput {
+        origin: seo_origin(),
+        categories,
+    });
+    let ms = started.elapsed().as_millis().to_string();
+    let mut resp = (StatusCode::OK, txt).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    if let Ok(hv) = axum::http::HeaderValue::from_str(&ms) {
+        resp.headers_mut().insert("x-generation-ms", hv);
+    }
+    resp
+}
+
+/// `GET /content/feeds/llms-full.txt` — direct-from-HANA `< 200ms` full LLM tutorial catalog (#3530).
+pub async fn feed_llms_full_txt_handler(State(state): State<AppState>) -> Response {
+    let started = Instant::now();
+    let rows = match state.store.load_seo_feed_rows().await {
+        Ok(r) => r,
+        Err(err) => return db_error_response(err),
+    };
+    let entries: Vec<LlmsTutorialEntry> = rows
+        .tutorials
+        .into_iter()
+        .map(|t| {
+            let tags = if t.primary_tag.is_empty() {
+                Vec::new()
+            } else {
+                vec![t.primary_tag]
+            };
+            LlmsTutorialEntry {
+                slug: t.slug,
+                title: t.title,
+                level: t.level,
+                time_minutes: t.time_minutes,
+                tags,
+                description: t.description,
+                author: t.author,
+                lastmod_date: t.lastmod,
+                is_private: false,
+            }
+        })
+        .collect();
+    let txt = generate_llms_full_txt(&seo_origin(), &entries);
+    let ms = started.elapsed().as_millis().to_string();
+    let mut resp = (StatusCode::OK, txt).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    if let Ok(hv) = axum::http::HeaderValue::from_str(&ms) {
+        resp.headers_mut().insert("x-generation-ms", hv);
+    }
+    resp
 }
 
 fn gzip_bytes(raw: &[u8]) -> std::io::Result<Vec<u8>> {

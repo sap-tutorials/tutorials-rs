@@ -9,7 +9,7 @@ use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
     CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, RevertRecord,
-    TutorialMetadataInput, build_preview_urls_json,
+    SeoFeedRows, SeoSlugRow, SeoTutorialRow, TutorialMetadataInput, build_preview_urls_json,
 };
 use crate::sql::{
     BLOB_BATCH_SIZE, CONCEPT_DIGEST_PROBES, LOCK_NAME, RawLiveTag, SQL_CHUNK_SIZE,
@@ -2646,6 +2646,99 @@ impl PublishStore for HanaPublishStore {
                 .map(|n| n as u32);
             out.push((s.to_ascii_lowercase(), title, mins));
         }
+        Ok(out)
+    }
+
+    async fn load_seo_feed_rows(&self) -> Result<SeoFeedRows, PublishDbError> {
+        let p = validated_table_prefix(&self.config.namespace)?;
+        let conn = self.pool.get().await?;
+        let mut out = SeoFeedRows::default();
+
+        // 1. Active public tutorials (zero BLOB reads)
+        let tut_sql = format!(
+            r#"SELECT "SLUG", "TITLE", "DESCRIPTION", "EXPERIENCETAG", "AVERAGETIMETOCOMPLETE", "PRIMARYTAG", TO_NVARCHAR("MODIFIEDAT", 'YYYY-MM-DD') FROM "{p}_TUTORIALS" WHERE "STATUS" = 'ACTIVE' AND COALESCE("VISIBILITY", 'PUBLIC') != 'ROLE_GATED' ORDER BY "SLUG" ASC"#
+        );
+        let mut rs = exec_query_params(&conn, &tut_sql, vec![]).await?;
+        while let Some(row) = rs.next_row().await? {
+            let mut iter = row.into_iter();
+            let Some(slug) = next_opt_string(&mut iter).await? else {
+                continue;
+            };
+            let slug = slug.trim().to_ascii_lowercase();
+            if slug.is_empty() {
+                continue;
+            }
+            let title = next_opt_string(&mut iter)
+                .await?
+                .unwrap_or_else(|| slug.clone());
+            let description = next_opt_string(&mut iter).await?.unwrap_or_default();
+            let level = next_opt_string(&mut iter)
+                .await?
+                .unwrap_or_else(|| "Beginner".to_owned());
+            let time_minutes = next_opt_i32(&mut iter).await?.unwrap_or(0);
+            let primary_tag = next_opt_string(&mut iter).await?.unwrap_or_default();
+            let lastmod = next_opt_string(&mut iter)
+                .await?
+                .filter(|s| !s.trim().is_empty());
+            out.tutorials.push(SeoTutorialRow {
+                slug,
+                title,
+                description,
+                level,
+                time_minutes,
+                primary_tag,
+                author: "SAP Developers".to_owned(),
+                lastmod,
+            });
+        }
+        drop(rs);
+
+        // 2. Active missions, groups, published concepts, published channels
+        for (sql, target) in [
+            (
+                format!(
+                    r#"SELECT "SLUG", TO_NVARCHAR("MODIFIEDAT", 'YYYY-MM-DD') FROM "{p}_MISSIONS" WHERE "STATUS" = 'ACTIVE' ORDER BY "SLUG" ASC"#
+                ),
+                &mut out.missions,
+            ),
+            (
+                format!(
+                    r#"SELECT "SLUG", TO_NVARCHAR("MODIFIEDAT", 'YYYY-MM-DD') FROM "{p}_GROUPS" WHERE "STATUS" = 'ACTIVE' ORDER BY "SLUG" ASC"#
+                ),
+                &mut out.groups,
+            ),
+            (
+                format!(
+                    r#"SELECT "SLUG", TO_NVARCHAR("MODIFIEDAT", 'YYYY-MM-DD') FROM "{p}_CONCEPTS" WHERE "PUBLISHEDAT" IS NOT NULL AND "STATUS" = 'ACTIVE' ORDER BY "SLUG" ASC"#
+                ),
+                &mut out.concepts,
+            ),
+            (
+                format!(
+                    r#"SELECT "SLUG", TO_NVARCHAR("MODIFIEDAT", 'YYYY-MM-DD') FROM "{p}_CHANNELS" WHERE "ISPUBLISHED" = TRUE ORDER BY "SLUG" ASC"#
+                ),
+                &mut out.channels,
+            ),
+        ] {
+            if let Ok(mut rs) = exec_query_params(&conn, &sql, vec![]).await {
+                while let Some(row) = rs.next_row().await? {
+                    let mut iter = row.into_iter();
+                    if let Some(slug) = next_opt_string(&mut iter).await? {
+                        let clean = slug.trim().to_ascii_lowercase();
+                        if !clean.is_empty() {
+                            let lastmod = next_opt_string(&mut iter)
+                                .await?
+                                .filter(|s| !s.trim().is_empty());
+                            target.push(SeoSlugRow {
+                                slug: clean,
+                                lastmod,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(out)
     }
 

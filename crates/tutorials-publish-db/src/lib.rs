@@ -15,7 +15,8 @@ pub use models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
     CommitSessionOutput, DEFAULT_LOCK_TTL_SECS, DEFAULT_NAMESPACE, FileEntry, PriorManifestTokens,
     PublishConfig, PublishMonitorLogEntry, PublishMonitorRunInput, PublishTimingPhase,
-    RevertRecord, StepMetadata, TutorialMetadataInput, build_preview_urls_json,
+    RevertRecord, SeoFeedRows, SeoSlugRow, SeoTutorialRow, StepMetadata, TutorialMetadataInput,
+    build_preview_urls_json,
 };
 pub use sql::{
     BLOB_BATCH_SIZE, CONCEPT_DIGEST_PROBES, ConceptDigestProbe, LOCK_NAME, LiveTopicTag,
