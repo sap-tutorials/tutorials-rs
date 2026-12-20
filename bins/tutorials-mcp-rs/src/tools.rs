@@ -464,13 +464,70 @@ fn homepage_tools() -> Vec<ToolDefinition> {
     ]
 }
 
+/// Return `true` when `name` is handled natively in Rust on `surface`.
+fn is_native_public_tool(surface: McpSurface, name: &str) -> bool {
+    match surface {
+        McpSurface::Search => matches!(
+            name,
+            "search_tutorials"
+                | "list_missions"
+                | "get_mission"
+                | "get_tutorial"
+                | "get_tutorial_step"
+                | "search_events"
+                | "search_teched"
+                | "search_channels"
+                | "lookup_sap_term"
+        ),
+        McpSurface::Graph => matches!(
+            name,
+            "kg_shared_concepts"
+                | "kg_neighborhood"
+                | "kg_search_concepts"
+                | "kg_community"
+                | "kg_learning_path"
+                | "kg_prerequisites"
+                | "kg_what_to_learn_next"
+        ),
+        McpSurface::Homepage => matches!(
+            name,
+            "get_recent_news"
+                | "get_news_detail"
+                | "get_recent_videos"
+                | "get_my_recommended_tutorials"
+                | "get_my_recommended_missions"
+        ),
+        McpSurface::DeveloperApi => true,
+    }
+}
+
 /// Dispatch a `tools/call` invocation on `surface`.
+///
+/// Native Rust tools execute directly against HANA; any CAP-only tool on `/mcp/{search,graph,homepage}`
+/// (e.g. `semantic_search`, `analyze_and_ground_sap_prompt`, Ontology Studio SPARQL/bundle tools,
+/// OData `describe`/`query`, homepage shelves) is transparently forwarded to `tutorials-srv` so
+/// zero capabilities are lost during `/mcp/*` offload.
 pub async fn dispatch_tool(
     surface: McpSurface,
     name: &str,
     args: &Value,
     ctx: &ToolContext<'_>,
 ) -> Value {
+    if !is_native_public_tool(surface, name) {
+        if name == "analyze_and_ground_sap_prompt" && !ctx.prompt_optimizer_enabled {
+            return tool_error("Prompt Optimizer is currently disabled.");
+        }
+        return match ctx
+            .forwarder
+            .forward_mcp_tool_call(surface.label(), name, args.clone())
+            .await
+        {
+            Ok(raw_result) if raw_result.get("content").is_some() => raw_result,
+            Ok(val) => tool_result_json(&val),
+            Err(err) => tool_error(fmt_db_err(err)),
+        };
+    }
+
     let result = match surface {
         McpSurface::DeveloperApi => dispatch_developer_tool(name, args, ctx).await,
         McpSurface::Search => dispatch_search_tool(name, args, ctx).await,
@@ -953,15 +1010,6 @@ async fn dispatch_search_tool(
                 .await
                 .map_err(fmt_db_err)?;
             serde_json::to_value(rows).map_err(|e| e.to_string())
-        }
-        "analyze_and_ground_sap_prompt" => {
-            if !ctx.prompt_optimizer_enabled {
-                return Err("Prompt Optimizer is currently disabled.".to_owned());
-            }
-            ctx.forwarder
-                .analyze_sap_prompt(args.clone())
-                .await
-                .map_err(fmt_db_err)
         }
         _ => Err(format!("Unknown search tool: {name}")),
     }
