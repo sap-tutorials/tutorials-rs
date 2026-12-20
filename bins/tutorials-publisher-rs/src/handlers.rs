@@ -34,8 +34,9 @@ use tutorials_publish_db::{
 };
 use tutorials_renderer::{
     LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, RelatedTutorialCard, SitemapEntry,
-    SitemapKind, TutorialRenderOptions, generate_llms_full_txt, generate_llms_txt,
-    generate_sitemap_xml, render_standalone_preview_html, render_tutorial_full_doc,
+    SitemapKind, TutorialAssetManifest, TutorialRenderOptions, generate_llms_full_txt,
+    generate_llms_txt, generate_sitemap_xml, render_standalone_preview_html,
+    render_tutorial_full_doc,
 };
 use tutorials_shell::{compute_phase_token, shell_hash};
 use tutorials_webhook::{
@@ -916,7 +917,7 @@ pub async fn webhook_tutorial_updated_handler(
     let mut publish_branch_specs = HashMap::new();
     let mut monitor_logs: Vec<PublishMonitorLogEntry> = Vec::new();
 
-    // Load active __shell__ once if available so we can render + publish zero-Hugo!
+    // Load active __shell__ and live fingerprinted tutorial asset manifest once!
     let active_shell = state
         .store
         .load_active_shell()
@@ -924,7 +925,14 @@ pub async fn webhook_tutorial_updated_handler(
         .ok()
         .flatten()
         .map(|(_, s)| s);
-    let render_opts = TutorialRenderOptions::default();
+    let assets = match state.store.load_reference_tutorial_html().await {
+        Ok(Some(ref_html)) => TutorialAssetManifest::from_reference_html(&ref_html),
+        _ => TutorialAssetManifest::default(),
+    };
+    let render_opts = TutorialRenderOptions {
+        assets,
+        ..TutorialRenderOptions::default()
+    };
 
     for item in fetched {
         match item {
@@ -1387,12 +1395,17 @@ pub async fn preview_render_handler(
         }
     };
 
+    let assets = match state.store.load_reference_tutorial_html().await {
+        Ok(Some(ref_html)) => TutorialAssetManifest::from_reference_html(&ref_html),
+        _ => TutorialAssetManifest::default(),
+    };
     let render_opts = TutorialRenderOptions {
         allow_preview_data_urls: true,
         include_vue_mounts: true,
         mission_slug: None,
         is_preview: true,
         related_tutorials: Vec::new(),
+        assets,
     };
     let active_shell = state
         .store

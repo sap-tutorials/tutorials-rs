@@ -168,7 +168,7 @@ pub fn render_preview_html_json(req_json: &str) -> String {
         include_vue_mounts: true,
         mission_slug: None,
         is_preview: true,
-        related_tutorials: Vec::new(),
+        ..Default::default()
     };
     let html = render_standalone_preview_html(&composed, &render_opts);
     serde_json::to_string(&PreviewResponse {

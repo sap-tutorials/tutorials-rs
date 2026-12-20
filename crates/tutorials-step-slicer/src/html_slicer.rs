@@ -274,8 +274,9 @@ pub fn strip_html_to_text(html: &str) -> String {
     collapse_whitespace(&decoded)
 }
 
-/// Extract text of the first `<h2 ... class="...step-title..." ...>...</h2>`
-/// inside `section_html` (tag-stripped + HTML-entity-decoded + trimmed).
+/// Extract text of the first `<h2 ... class="...step-title..." ...>` or
+/// `<span ... class="...step-title-text..." ...>` inside `section_html`
+/// (tag-stripped + HTML-entity-decoded + trimmed).
 fn extract_step_title(section_html: &str) -> String {
     let bytes = section_html.as_bytes();
     let len = bytes.len();
@@ -294,33 +295,47 @@ fn extract_step_title(section_html: &str) -> String {
             break;
         };
         let after_lt = &section_html[i + 1..tag_end];
-        if !after_lt.starts_with('/') && is_tag_name(after_lt, "h2") {
+        let matched_tag = if !after_lt.starts_with('/') && is_tag_name(after_lt, "h2") {
             let attrs = &section_html[i + 3..tag_end - 1];
             if has_class(attrs, "step-title") {
-                // Find matching </h2>
-                let inner_start = tag_end;
-                let mut j = inner_start;
-                while j < len {
-                    if bytes[j] == b'<' {
-                        if let Some(c_end) = skip_html_comment(section_html, j) {
-                            j = c_end;
-                            continue;
-                        }
-                        if let Some(close_end) = find_tag_end(section_html, j) {
-                            let close_inner = &section_html[j + 1..close_end];
-                            if let Some(rest) = close_inner.strip_prefix('/')
-                                && is_tag_name(rest.trim_start(), "h2")
-                            {
-                                let inner = &section_html[inner_start..j];
-                                let stripped = strip_html_tags(inner, false);
-                                return decode_html_entities(&stripped).trim().to_string();
-                            }
-                            j = close_end;
-                            continue;
-                        }
+                Some("h2")
+            } else {
+                None
+            }
+        } else if !after_lt.starts_with('/') && is_tag_name(after_lt, "span") {
+            let attrs = &section_html[i + 5..tag_end - 1];
+            if has_class(attrs, "step-title-text") {
+                Some("span")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(closing_tag) = matched_tag {
+            let inner_start = tag_end;
+            let mut j = inner_start;
+            while j < len {
+                if bytes[j] == b'<' {
+                    if let Some(c_end) = skip_html_comment(section_html, j) {
+                        j = c_end;
+                        continue;
                     }
-                    j += 1;
+                    if let Some(close_end) = find_tag_end(section_html, j) {
+                        let close_inner = &section_html[j + 1..close_end];
+                        if let Some(rest) = close_inner.strip_prefix('/')
+                            && is_tag_name(rest.trim_start(), closing_tag)
+                        {
+                            let inner = &section_html[inner_start..j];
+                            let stripped = strip_html_tags(inner, false);
+                            return decode_html_entities(&stripped).trim().to_string();
+                        }
+                        j = close_end;
+                        continue;
+                    }
                 }
+                j += 1;
             }
         }
         i = tag_end;
@@ -329,9 +344,10 @@ fn extract_step_title(section_html: &str) -> String {
     String::new()
 }
 
-/// Parse all `section.step[data-step-number]` sections from rendered tutorial HTML.
+/// Parse all `div.tutorial-step[data-step]` (Hugo / U1 Object Page) and legacy
+/// `section.step[data-step-number]` sections from rendered tutorial HTML.
 ///
-/// Each returned `ParsedStep` carries the full `<section>...</section>` HTML in
+/// Each returned `ParsedStep` carries the full step container HTML in
 /// `markdown` (matching the unified `StepSliceCache` entry type) and the
 /// tag-stripped, entity-decoded plaintext in `text`.
 pub fn parse_html_steps(html: &str) -> Vec<ParsedStep> {
@@ -354,62 +370,83 @@ pub fn parse_html_steps(html: &str) -> Vec<ParsedStep> {
         };
 
         let after_lt = &html[i + 1..tag_end];
-        if !after_lt.starts_with('/') && is_tag_name(after_lt, "section") {
+        let matched = if !after_lt.starts_with('/') && is_tag_name(after_lt, "section") {
             let tag_inner = &html[i + 1..tag_end - 1];
             let self_closing = tag_inner.trim_end().ends_with('/');
             let attrs = &html[i + 1 + "section".len()..tag_end - 1];
-
             if !self_closing
                 && has_class(attrs, "step")
                 && let Some(num_str) = get_attr(attrs, "data-step-number")
                 && let Ok(step_num) = num_str.trim().parse::<usize>()
             {
-                let section_start = i;
-                let mut depth: usize = 1;
-                let mut j = tag_end;
+                Some(("section", step_num))
+            } else {
+                None
+            }
+        } else if !after_lt.starts_with('/') && is_tag_name(after_lt, "div") {
+            let tag_inner = &html[i + 1..tag_end - 1];
+            let self_closing = tag_inner.trim_end().ends_with('/');
+            let attrs = &html[i + 1 + "div".len()..tag_end - 1];
+            if !self_closing
+                && has_class(attrs, "tutorial-step")
+                && let Some(num_str) =
+                    get_attr(attrs, "data-step").or_else(|| get_attr(attrs, "data-step-number"))
+                && let Ok(step_num) = num_str.trim().parse::<usize>()
+            {
+                Some(("div", step_num))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
-                while j < len && depth > 0 {
-                    if bytes[j] != b'<' {
-                        j += 1;
-                        continue;
-                    }
-                    if let Some(c_end) = skip_html_comment(html, j) {
-                        j = c_end;
-                        continue;
-                    }
-                    let Some(inner_tag_end) = find_tag_end(html, j) else {
-                        break;
-                    };
-                    let inner_after_lt = &html[j + 1..inner_tag_end];
-                    if let Some(rest) = inner_after_lt.strip_prefix('/') {
-                        if is_tag_name(rest.trim_start(), "section") {
-                            depth -= 1;
-                        }
-                    } else if is_tag_name(inner_after_lt, "section") {
-                        let inner_self_closing =
-                            html[j + 1..inner_tag_end - 1].trim_end().ends_with('/');
-                        if !inner_self_closing {
-                            depth += 1;
-                        }
-                    }
-                    j = inner_tag_end;
-                }
+        if let Some((tag_name, step_num)) = matched {
+            let section_start = i;
+            let mut depth: usize = 1;
+            let mut j = tag_end;
 
-                if depth == 0 {
-                    let section_html = &html[section_start..j];
-                    let title = extract_step_title(section_html);
-                    let text = strip_html_to_text(section_html);
-                    steps.push(ParsedStep {
-                        number: step_num,
-                        title,
-                        markdown: section_html.to_string(),
-                        text,
-                        time_minutes: None,
-                        optional: false,
-                    });
-                    i = j;
+            while j < len && depth > 0 {
+                if bytes[j] != b'<' {
+                    j += 1;
                     continue;
                 }
+                if let Some(c_end) = skip_html_comment(html, j) {
+                    j = c_end;
+                    continue;
+                }
+                let Some(inner_tag_end) = find_tag_end(html, j) else {
+                    break;
+                };
+                let inner_after_lt = &html[j + 1..inner_tag_end];
+                if let Some(rest) = inner_after_lt.strip_prefix('/') {
+                    if is_tag_name(rest.trim_start(), tag_name) {
+                        depth -= 1;
+                    }
+                } else if is_tag_name(inner_after_lt, tag_name) {
+                    let inner_self_closing =
+                        html[j + 1..inner_tag_end - 1].trim_end().ends_with('/');
+                    if !inner_self_closing {
+                        depth += 1;
+                    }
+                }
+                j = inner_tag_end;
+            }
+
+            if depth == 0 {
+                let section_html = &html[section_start..j];
+                let title = extract_step_title(section_html);
+                let text = strip_html_to_text(section_html);
+                steps.push(ParsedStep {
+                    number: step_num,
+                    title,
+                    markdown: section_html.to_string(),
+                    text,
+                    time_minutes: None,
+                    optional: false,
+                });
+                i = j;
+                continue;
             }
         }
 

@@ -2607,6 +2607,43 @@ impl PublishStore for HanaPublishStore {
         Ok(())
     }
 
+    async fn load_reference_tutorial_html(&self) -> Result<Option<String>, PublishDbError> {
+        let p = validated_table_prefix(&self.config.namespace)?;
+        let conn = self.pool.get().await?;
+        let slug_sql = format!(
+            r#"SELECT TOP 10 "SLUG" FROM "{p}_CONTENTCURRENT" WHERE "SLUG" != '__shell__' AND "SLUG" NOT LIKE 'page-%' AND "SLUG" NOT LIKE 'mission-%' AND "SLUG" NOT LIKE 'group-%' AND "SLUG" NOT LIKE 'topic-%' AND "SLUG" NOT LIKE 'concept-%' AND "SLUG" NOT LIKE 'channel-%' AND "SLUG" NOT LIKE 'puzzle-%' ORDER BY "SLUG" ASC"#
+        );
+        let mut rs = match exec_query_params(&conn, &slug_sql, vec![]).await {
+            Ok(rs) => rs,
+            Err(_) => return Ok(None),
+        };
+        let mut slugs = Vec::new();
+        while let Some(row) = rs.next_row().await? {
+            if let Some(s) = next_opt_string(&mut row.into_iter()).await? {
+                slugs.push(s);
+            }
+        }
+        drop(rs);
+
+        let blob_sql =
+            format!(r#"SELECT TOP 1 "CONTENT" FROM "{p}_CONTENTCURRENT" WHERE "SLUG" = ?"#);
+        for slug in slugs {
+            if let Ok(mut rs) =
+                exec_query_params(&conn, &blob_sql, vec![HdbValue::STRING(slug)]).await
+                && let Some(row) = rs.next_row().await?
+                && let Some(val) = row.into_iter().next()
+                && let Ok(Some(gz_bytes)) = hdb_value_to_opt_blob(val).await
+                && let Ok(raw) = gunzip_bytes(&gz_bytes)
+                && let Ok(html) = String::from_utf8(raw)
+                && html.contains("rich-media.min.")
+                && html.contains("related-graph-")
+            {
+                return Ok(Some(html));
+            }
+        }
+        Ok(None)
+    }
+
     async fn load_related_tutorials(
         &self,
         slug: &str,

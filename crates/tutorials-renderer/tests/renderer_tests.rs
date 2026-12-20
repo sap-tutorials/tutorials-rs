@@ -148,6 +148,7 @@ module.exports = () => {};
         mission_slug: Some("mission-cap".to_string()),
         is_preview: false,
         related_tutorials: Vec::new(),
+        ..Default::default()
     };
 
     let body = render_tutorial_body(&composed, &opts);
@@ -204,7 +205,7 @@ module.exports = () => {};
     // Overview, prerequisites, intro
     assert!(
         body.body_html
-            .contains(r#"<span class="check-icon" aria-hidden="true">✓</span>"#)
+            .contains(r#"<span class="check-icon">✔</span>"#)
     );
     assert!(
         body.body_html
@@ -216,14 +217,14 @@ module.exports = () => {};
             .contains("Welcome to the hands-on walkthrough")
     );
 
-    // Step sections + Vue mounts
+    // Step sections + Vue mounts (exact Hugo tutorial-step.html accordion DOM)
     assert!(
         body.body_html
-            .contains(r#"<section id="step-1" class="step" data-step="1" data-step-number="1""#)
+            .contains(r#"<div id="step-1" class="tutorial-step" data-step="1""#)
     );
     assert!(
         body.body_html
-            .contains(r#"<h2 class="step-title">Initialize the project</h2>"#)
+            .contains(r#"<span class="step-title-text">Initialize the project</span>"#)
     );
     assert!(
         body.body_html
@@ -264,9 +265,11 @@ module.exports = () => {};
         body.body_html
             .contains(r#"<div id="progress-bar" data-step-count="3" data-slug="cap-demo"></div>"#)
     );
-    assert!(body.body_html.contains(
-        r#"<div id="tutorial-pip-launcher" data-slug="cap-demo" data-active-step="1"></div>"#
-    ));
+    assert!(
+        body.body_html.contains(
+            r#"<div id="tutorial-pip-launcher" data-slug="cap-demo" data-active-step="1""#
+        )
+    );
     assert!(
         body.body_html
             .contains(r#"<nav class="step-toc" aria-label="Steps">"#)
