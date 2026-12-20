@@ -1,7 +1,6 @@
 //! Parallel pure-Rust SAP CAP CDS syntax highlighter library.
 
-pub mod lexer;
-pub mod replace;
+pub use tutorials_cds_highlight::{lexer, replace};
 
 use std::fs;
 use std::io;
@@ -9,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::lexer::highlight_cds;
-use crate::replace::replace_cds_blocks;
+use tutorials_cds_highlight::{highlight_cds, replace_cds_blocks};
 
 /// Aggregate counters returned by [`process_directory`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

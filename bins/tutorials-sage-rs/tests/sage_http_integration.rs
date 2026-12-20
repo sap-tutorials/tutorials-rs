@@ -487,3 +487,68 @@ async fn preview_render_allows_raster_data_url_blocks_svg_data_url_and_renders_r
     assert!(!html.contains("<script>alert(1)</script>"));
     assert!(html.contains(r#"class="step-validation-mount""#));
 }
+
+#[tokio::test]
+async fn get_preview_shell_returns_etag_and_not_modified_when_unchanged() {
+    let store = Arc::new(InMemorySageStore::new());
+    store.add_user(SeedAuthorUser {
+        id: "u-author".into(),
+        sap_id: Some("I809764".into()),
+        email: Some("author@sap.com".into()),
+        ..Default::default()
+    });
+    let sample_shell = concat!(
+        "<!doctype html><html lang=\"en\"><head><title>_shell</title></head>",
+        "<body><!-- MAIN --></body></html>"
+    );
+    store.set_active_shell_html(sample_shell);
+
+    let jwt = Arc::new(TestJwtBackend {
+        principals: vec![(
+            "author-jwt".into(),
+            author_principal("sap.default", "I809764", vec!["tutorials.Tutorial.Author"]),
+        )],
+    });
+    let state = SageAppState::new(
+        store.clone(),
+        Some(jwt),
+        None,
+        PreviewGate::new(2, 5_000, 50 * 1024 * 1024),
+        Arc::new(NativePreviewRenderer::with_store(store)),
+        "AuthorSageService",
+    );
+    let router = build_router(state);
+
+    let (s, _, bytes) = send(
+        &router,
+        Method::GET,
+        "/author/getPreviewShell",
+        Some("Bearer author-jwt"),
+        Some("2.2.0"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let etag = body["etag"].as_str().unwrap();
+    assert!(etag.starts_with(r#"W/""#));
+    assert_eq!(body["notModified"], false);
+    assert_eq!(body["shellHtml"], sample_shell);
+
+    // Second request with matching etag returns notModified=true & null shellHtml
+    let encoded_etag = etag.replace('"', "%22");
+    let (s2, _, bytes2) = send(
+        &router,
+        Method::GET,
+        &format!("/author/previewShell?etag={encoded_etag}"),
+        Some("Bearer author-jwt"),
+        Some("2.2.0"),
+        None,
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK);
+    let body2: Value = serde_json::from_slice(&bytes2).unwrap();
+    assert_eq!(body2["etag"], etag);
+    assert_eq!(body2["notModified"], true);
+    assert!(body2["shellHtml"].is_null());
+}

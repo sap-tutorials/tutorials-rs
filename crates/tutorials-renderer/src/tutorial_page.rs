@@ -975,6 +975,8 @@ body {{ font-family: "72", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto
 .code-block {{ border: 1px solid #d9e0e6; border-radius: 0.375rem; overflow: hidden; margin: 0.75rem 0; }}
 .code-block-header {{ background: #f0f2f5; padding: 0.25rem 0.75rem; font-size: 0.75rem; font-weight: 600; }}
 .code-block-body pre {{ margin: 0; padding: 0.75rem; overflow-x: auto; }}
+.shiki, .shiki span {{ color: var(--shiki-light); }}
+@media (prefers-color-scheme: dark) {{ .shiki, .shiki span {{ color: var(--shiki-dark); }} }}
 .alert {{ border-left: 4px solid #0070f2; background: #f5f9ff; padding: 0.75rem 1rem; border-radius: 0.25rem; margin: 0.75rem 0; }}
 </style>
 </head>

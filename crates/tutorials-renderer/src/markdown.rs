@@ -1375,6 +1375,12 @@ fn render_fenced_code_block(info: &str, code: &str) -> String {
         inner.push_str(&escape_html(trimmed_code));
     }
 
+    let body_pre = if !has_diff_or_marker && matches!(lang.as_str(), "cds" | "cap-cds") {
+        tutorials_cds_highlight::highlight_cds(trimmed_code)
+    } else {
+        format!("<pre><code>{inner}</code></pre>")
+    };
+
     let long_cls = if is_long { " code-block-long" } else { "" };
     let diff_attr = if has_diff_or_marker {
         r#" data-diff="true""#
@@ -1389,7 +1395,7 @@ fn render_fenced_code_block(info: &str, code: &str) -> String {
     let esc_lang = escape_html(&lang);
 
     format!(
-        r#"<div class="code-block{long_cls}" data-lang="{esc_lang}"{diff_attr}><div class="code-block-header"><span class="code-block-lang">{esc_lang}</span></div><div class="code-block-body"{collapsed_attr}><pre><code>{inner}</code></pre></div></div>"#
+        r#"<div class="code-block{long_cls}" data-lang="{esc_lang}"{diff_attr}><div class="code-block-header"><span class="code-block-lang">{esc_lang}</span></div><div class="code-block-body"{collapsed_attr}>{body_pre}</div></div>"#
     )
 }
 
