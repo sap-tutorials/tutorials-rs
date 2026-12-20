@@ -1,0 +1,6 @@
+_schema-version: "3.3.0"
+ID: tutorials-mcp-rs-prod
+extends: tutorials-mcp-rs
+
+parameters:
+  xsuaa-service-name: xsuaa-imsprod

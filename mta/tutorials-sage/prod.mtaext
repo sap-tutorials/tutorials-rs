@@ -1,0 +1,12 @@
+_schema-version: "3.3.0"
+ID: tutorials-sage-rs-prod
+extends: tutorials-sage-rs
+
+parameters:
+  principal-credstore: tutorials-credstore
+  xsuaa-service-name: xsuaa-imsprod
+
+modules:
+  - name: tutorials-sage-rs
+    properties:
+      PROVIDER_PRINCIPAL_MODE: legacy
