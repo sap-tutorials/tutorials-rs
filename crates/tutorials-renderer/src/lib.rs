@@ -19,6 +19,6 @@ pub use seo_feeds::{
     generate_llms_full_txt, generate_llms_txt, generate_sitemap_xml,
 };
 pub use tutorial_page::{
-    RenderedTutorial, RenderedTutorialDoc, TutorialRenderOptions, render_standalone_preview_html,
-    render_tutorial_body, render_tutorial_full_doc,
+    RelatedTutorialCard, RenderedTutorial, RenderedTutorialDoc, TutorialRenderOptions,
+    render_standalone_preview_html, render_tutorial_body, render_tutorial_full_doc,
 };

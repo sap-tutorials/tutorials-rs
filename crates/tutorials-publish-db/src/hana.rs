@@ -2607,6 +2607,48 @@ impl PublishStore for HanaPublishStore {
         Ok(())
     }
 
+    async fn load_related_tutorials(
+        &self,
+        slug: &str,
+        primary_tag: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, String, Option<u32>)>, PublishDbError> {
+        let cap = limit.clamp(1, 10);
+        let p = validated_table_prefix(&self.config.namespace)?;
+        let conn = self.pool.get().await?;
+        let lower_slug = slug.trim().to_ascii_lowercase();
+        let ptag = primary_tag.unwrap_or("").trim().to_owned();
+        let sql = format!(
+            r#"SELECT TOP {cap} "SLUG", "TITLE", "AVERAGETIMETOCOMPLETE" FROM "{p}_TUTORIALS" WHERE "STATUS" = 'ACTIVE' AND COALESCE("VISIBILITY", 'PUBLIC') != 'ROLE_GATED' AND LOWER("SLUG") != ? ORDER BY CASE WHEN "PRIMARYTAG" = ? AND ? != '' THEN 0 ELSE 1 END, "MODIFIEDAT" DESC"#
+        );
+        let mut rs = exec_query_params(
+            &conn,
+            &sql,
+            vec![
+                HdbValue::STRING(lower_slug),
+                HdbValue::STRING(ptag.clone()),
+                HdbValue::STRING(ptag),
+            ],
+        )
+        .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rs.next_row().await? {
+            let mut iter = row.into_iter();
+            let Some(s) = next_opt_string(&mut iter).await? else {
+                continue;
+            };
+            let title = next_opt_string(&mut iter)
+                .await?
+                .unwrap_or_else(|| s.clone());
+            let mins = next_opt_i32(&mut iter)
+                .await?
+                .filter(|&n| n > 0)
+                .map(|n| n as u32);
+            out.push((s.to_ascii_lowercase(), title, mins));
+        }
+        Ok(out)
+    }
+
     async fn record_publish_monitor_run(
         &self,
         input: PublishMonitorRunInput,

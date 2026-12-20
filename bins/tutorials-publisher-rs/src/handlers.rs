@@ -32,7 +32,7 @@ use tutorials_publish_db::{
     PublishMonitorLogEntry, PublishMonitorRunInput, PublishStore, StepMetadata,
     TutorialMetadataInput,
 };
-use tutorials_renderer::{TutorialRenderOptions, render_tutorial_full_doc};
+use tutorials_renderer::{RelatedTutorialCard, TutorialRenderOptions, render_tutorial_full_doc};
 use tutorials_shell::{compute_phase_token, shell_hash};
 use tutorials_webhook::{
     GitHubSourceFetcher, RebuildScope, parse_github_push_webhook, parse_repository_dispatch,
@@ -942,7 +942,27 @@ pub async fn webhook_tutorial_updated_handler(
                     Ok(composed) => {
                         let mut rendered_zero_hugo = false;
                         if let Some(ref shell) = active_shell {
-                            let doc = render_tutorial_full_doc(&composed, shell, &render_opts);
+                            let related_tutorials: Vec<RelatedTutorialCard> = state
+                                .store
+                                .load_related_tutorials(
+                                    &composed.slug,
+                                    composed.frontmatter.primary_tag.as_deref(),
+                                    3,
+                                )
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|(slug, title, time_minutes)| RelatedTutorialCard {
+                                    slug,
+                                    title,
+                                    time_minutes,
+                                })
+                                .collect();
+                            let slug_render_opts = TutorialRenderOptions {
+                                related_tutorials,
+                                ..render_opts.clone()
+                            };
+                            let doc = render_tutorial_full_doc(&composed, shell, &slug_render_opts);
                             if let (Ok(gz_html), Ok(gz_src)) = (
                                 gzip_bytes(doc.full_html.as_bytes()),
                                 gzip_bytes(src.markdown.as_bytes()),

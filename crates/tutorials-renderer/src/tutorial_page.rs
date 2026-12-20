@@ -16,6 +16,16 @@ use crate::markdown::{
     render_step_markdown,
 };
 
+/// Lightweight recommendation card rendered inside the Related Tutorials rail (`next-steps.html`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedTutorialCard {
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub time_minutes: Option<u32>,
+}
+
 /// Options controlling tutorial HTML rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TutorialRenderOptions {
@@ -30,6 +40,8 @@ pub struct TutorialRenderOptions {
     pub mission_slug: Option<String>,
     /// Render in author preview mode (adds `data-preview="true"` on applicable mounts).
     pub is_preview: bool,
+    /// Up to 3 server-rendered Related Tutorials cards (`next-steps.html` / `next-steps-card.html`).
+    pub related_tutorials: Vec<RelatedTutorialCard>,
 }
 
 impl Default for TutorialRenderOptions {
@@ -39,6 +51,7 @@ impl Default for TutorialRenderOptions {
             include_vue_mounts: true,
             mission_slug: None,
             is_preview: false,
+            related_tutorials: Vec::new(),
         }
     }
 }
@@ -430,6 +443,33 @@ pub fn render_tutorial_body(
     }
     html.push_str("</section>");
 
+    // Next Steps / Related Tutorials rail (matches hugo/layouts/partials/next-steps.html)
+    if !opts.is_preview {
+        html.push_str(r#"<div class="next-steps"><h3 class="next-steps-heading">Next Steps</h3>"#);
+        let _ = write!(
+            html,
+            r#"<div class="next-steps-rail" data-recommend-slug="{slug_esc}"><h4 class="next-steps-rail-heading">Related Tutorials</h4><div class="next-steps-grid" data-recommend-target>"#
+        );
+        for rec in opts.related_tutorials.iter().take(3) {
+            let rec_slug = escape_html(&rec.slug);
+            let rec_title = escape_html(&rec.title);
+            let _ = write!(
+                html,
+                r#"<a href="/tutorials/{rec_slug}" class="next-steps-rail-card" data-recommend-card><span class="next-steps-label">TUTORIAL</span><span class="next-steps-title" data-recommend-title>{rec_title}</span>"#
+            );
+            if let Some(mins) = rec.time_minutes
+                && mins > 0
+            {
+                let _ = write!(
+                    html,
+                    r#"<span class="next-steps-meta" data-recommend-meta><span class="next-steps-time-icon">&#9201;</span> {mins} min.</span>"#
+                );
+            }
+            html.push_str("</a>");
+        }
+        html.push_str(r#"</div><template data-recommend-template><a href="/tutorials/__placeholder__" class="next-steps-rail-card" data-recommend-card><span class="next-steps-label">TUTORIAL</span><span class="next-steps-title" data-recommend-title>__placeholder__</span></a></template></div></div>"#);
+    }
+
     // Embedded step metadata JSON (escaped so `</` can never break out of <script>)
     let tutorial_data_json = safe_script_json(&step_data);
     let _ = write!(
@@ -488,6 +528,105 @@ pub fn render_tutorial_body(
     }
 }
 
+/// Build the HowTo JSON-LD script payload matching Hugo's `head-jsonld.html`.
+fn build_howto_json_ld(composed: &ComposedTutorial) -> String {
+    let url = format!("https://developers.sap.com/tutorials/{}/", composed.slug);
+    let steps: Vec<serde_json::Value> = composed
+        .steps
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "@type": "HowToStep",
+                "position": s.number,
+                "name": s.title,
+                "url": format!("{url}#step-{}", s.number),
+            })
+        })
+        .collect();
+    let mut obj = serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "HowTo",
+        "name": composed.frontmatter.title,
+        "description": composed.frontmatter.description,
+        "url": url,
+        "step": steps,
+    });
+    if let Some(mins) = composed.frontmatter.time
+        && mins > 0
+    {
+        obj["totalTime"] = serde_json::Value::String(format!("PT{mins}M"));
+    }
+    serde_json::to_string(&obj)
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c")
+}
+
+/// Patch tutorial-specific `<head>` SEO tags (`| SAP Developer Center` title suffix,
+/// `og:type=article`, `<meta name="author">`, and `HowTo` + `BreadcrumbList` JSON-LD)
+/// onto a composed `__shell__` HTML document so zero-Hugo tutorials match Hugo's
+/// `head-meta.html` & `head-jsonld.html` smoke contracts.
+fn enrich_tutorial_head(mut html: String, composed: &ComposedTutorial, meta: &PageMeta) -> String {
+    let title_esc = tutorials_shell::escape_attr(&composed.frontmatter.title);
+    let plain_title_tag = format!("<title>{title_esc}</title>");
+    let branded_title_tag = format!("<title>{title_esc} | SAP Developer Center</title>");
+    if html.contains(&plain_title_tag) {
+        html = html.replacen(&plain_title_tag, &branded_title_tag, 1);
+    }
+
+    // Upgrade og:type from website -> article (or inject before </head>).
+    let mut has_og_article = false;
+    for pat in [
+        r#"<meta property="og:type" content="website">"#,
+        r#"<meta property=og:type content=website>"#,
+        r#"<meta property="og:type" content="website"/>"#,
+        r#"<meta property='og:type' content='website'>"#,
+    ] {
+        if html.contains(pat) {
+            html = html.replacen(pat, r#"<meta property="og:type" content="article">"#, 1);
+            has_og_article = true;
+            break;
+        }
+    }
+
+    let mut head_extra = String::new();
+    if !has_og_article && !html.contains(r#"og:type" content="article""#) {
+        head_extra.push_str(r#"<meta property="og:type" content="article">"#);
+    }
+
+    let author_raw = composed
+        .frontmatter
+        .author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("SAP Developers");
+    let author_esc = tutorials_shell::escape_attr(author_raw);
+    let _ = write!(head_extra, r#"<meta name="author" content="{author_esc}">"#);
+
+    let howto_ld = build_howto_json_ld(composed);
+    let _ = write!(
+        head_extra,
+        r#"<script type="application/ld+json">{howto_ld}</script>"#
+    );
+
+    if !html.contains(r#""@type":"BreadcrumbList""#)
+        && let Some(bc) = tutorials_shell::build_breadcrumb_json_ld(
+            meta,
+            tutorials_shell::canonical_url_for(meta).as_deref(),
+        )
+    {
+        let _ = write!(
+            head_extra,
+            r#"<script type="application/ld+json">{bc}</script>"#
+        );
+    }
+
+    if let Some(pos) = html.find("</head>") {
+        html.insert_str(pos, &head_extra);
+    }
+    html
+}
+
 /// Render a [`ComposedTutorial`] and splice it into a pre-parsed `__shell__` chrome document.
 #[must_use]
 pub fn render_tutorial_full_doc(
@@ -497,7 +636,11 @@ pub fn render_tutorial_full_doc(
 ) -> RenderedTutorialDoc {
     let rendered = render_tutorial_body(composed, opts);
     let meta = build_page_meta(composed);
-    let full_html = compose_shell(shell, &rendered.body_html, &meta);
+    let full_html = enrich_tutorial_head(
+        compose_shell(shell, &rendered.body_html, &meta),
+        composed,
+        &meta,
+    );
     let content_hash = sha256_hex(full_html.as_bytes());
 
     RenderedTutorialDoc {

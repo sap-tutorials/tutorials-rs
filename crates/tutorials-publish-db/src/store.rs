@@ -74,6 +74,16 @@ pub trait PublishStore: Send + Sync {
         reason: Option<&str>,
     ) -> Result<(), PublishDbError>;
 
+    /// Load up to `limit` active, publicly visible related tutorials for the Related Tutorials rail.
+    async fn load_related_tutorials(
+        &self,
+        _slug: &str,
+        _primary_tag: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<(String, String, Option<u32>)>, PublishDbError> {
+        Ok(Vec::new())
+    }
+
     /// Upsert a `ContentPublishRuns` row (by `githubRunId`) and append `ContentPublishRunLogs`
     /// so Admin-UI Content Publish Monitor and SAGE reflect server-side webhook rebuilds (#3447).
     async fn record_publish_monitor_run(
