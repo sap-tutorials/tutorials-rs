@@ -15,6 +15,8 @@ use sap_btp_observability::correlation_id_middleware;
 pub fn build_router(state: AppState) -> Router {
     let append_limit = state.append_max_body_bytes;
     let append_route = post(handlers::append_handler).layer(DefaultBodyLimit::max(append_limit));
+    let preview_route =
+        post(handlers::preview_render_handler).layer(DefaultBodyLimit::max(50 * 1024 * 1024));
 
     Router::new()
         .route("/health/ready", get(handlers::health_ready))
@@ -41,6 +43,19 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/content/webhook/tutorial-updated",
             post(handlers::webhook_tutorial_updated_handler),
+        )
+        .route("/content/preview/render", preview_route)
+        .route(
+            "/content/feeds/sitemap.xml",
+            get(handlers::feed_sitemap_xml_handler),
+        )
+        .route(
+            "/content/feeds/llms.txt",
+            get(handlers::feed_llms_txt_handler),
+        )
+        .route(
+            "/content/feeds/llms-full.txt",
+            get(handlers::feed_llms_full_txt_handler),
         )
         .layer(axum::middleware::from_fn(correlation_id_middleware))
         .with_state(state)

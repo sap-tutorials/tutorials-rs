@@ -331,3 +331,36 @@ pub fn build_preview_urls_json(slugs: &[String], channel: &str) -> String {
         .collect();
     serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
 }
+
+/// Lightweight tutorial row loaded from HANA for `< 200ms` direct `sitemap.xml` / `llms*.txt` generation (#3530).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeoTutorialRow {
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub level: String,
+    pub time_minutes: i32,
+    pub primary_tag: String,
+    pub author: String,
+    pub lastmod: Option<String>,
+}
+
+/// Lightweight `(slug, lastmod)` row for Missions, Groups, Concepts, and Channels in `sitemap.xml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeoSlugRow {
+    pub slug: String,
+    pub lastmod: Option<String>,
+}
+
+/// Direct-from-HANA snapshot powering `< 200ms` `sitemap.xml`, `llms.txt`, and `llms-full.txt` (#3530).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeoFeedRows {
+    pub tutorials: Vec<SeoTutorialRow>,
+    pub missions: Vec<SeoSlugRow>,
+    pub groups: Vec<SeoSlugRow>,
+    pub concepts: Vec<SeoSlugRow>,
+    pub channels: Vec<SeoSlugRow>,
+}

@@ -3,7 +3,7 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, SeoFeedRows,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -73,6 +73,22 @@ pub trait PublishStore: Send + Sync {
         session_id: &str,
         reason: Option<&str>,
     ) -> Result<(), PublishDbError>;
+
+    /// Load up to `limit` active, publicly visible related tutorials for the Related Tutorials rail.
+    async fn load_related_tutorials(
+        &self,
+        _slug: &str,
+        _primary_tag: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<(String, String, Option<u32>)>, PublishDbError> {
+        Ok(Vec::new())
+    }
+
+    /// Load active, publicly visible catalog rows directly from HANA for `< 200ms`
+    /// `sitemap.xml`, `llms.txt`, and `llms-full.txt` generation (#3530).
+    async fn load_seo_feed_rows(&self) -> Result<SeoFeedRows, PublishDbError> {
+        Ok(SeoFeedRows::default())
+    }
 
     /// Upsert a `ContentPublishRuns` row (by `githubRunId`) and append `ContentPublishRunLogs`
     /// so Admin-UI Content Publish Monitor and SAGE reflect server-side webhook rebuilds (#3447).

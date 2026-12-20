@@ -148,6 +148,7 @@ impl PreviewRenderer for NativePreviewRenderer {
             include_vue_mounts: true,
             mission_slug: None,
             is_preview: true,
+            related_tutorials: Vec::new(),
         };
         let mut html = if let Some(shell) = self.cached_shell().await {
             render_tutorial_full_doc(&composed, &shell, &render_opts).full_html

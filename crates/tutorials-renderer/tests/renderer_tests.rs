@@ -147,6 +147,7 @@ module.exports = () => {};
         include_vue_mounts: true,
         mission_slug: Some("mission-cap".to_string()),
         is_preview: false,
+        related_tutorials: Vec::new(),
     };
 
     let body = render_tutorial_body(&composed, &opts);
