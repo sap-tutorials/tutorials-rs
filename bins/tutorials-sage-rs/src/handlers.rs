@@ -396,7 +396,8 @@ pub async fn author_get_handler(
         }
         "Tags" => {
             let top = query.get("$top").and_then(|s| s.parse::<usize>().ok());
-            match state.store.list_tags(top).await {
+            let skip = query.get("$skip").and_then(|s| s.parse::<usize>().ok());
+            match state.store.list_tags(top, skip).await {
                 Ok(rows) => (StatusCode::OK, Json(json!({ "value": rows }))).into_response(),
                 Err(err) => sage_error_response(err),
             }

@@ -6,6 +6,7 @@ pub mod hana;
 pub mod memory;
 pub mod models;
 pub mod policy;
+pub mod s3;
 pub mod store;
 
 pub use error::SageDbError;
@@ -21,6 +22,7 @@ pub use policy::{
     ResolvedAuthor, SAP_DEFAULT_ORIGIN, TUTORIAL_AUTHOR_SCOPE, check_sap_default_author,
     is_valid_sap_id,
 };
+pub use s3::S3ObjectStore;
 pub use store::{
     ACTIVE_POLL_INTERVAL_MS, DEFAULT_LIST_LIMIT, DEFAULT_MAX_CHANGES_SINCE,
     DEFAULT_SAGE_WEB_DOWNLOAD_URL, IDLE_POLL_INTERVAL_MS, MAX_DETAIL_LOGS, MAX_LIST_LIMIT,
@@ -56,6 +58,7 @@ mod tests {
         AuthenticatedPrincipal {
             provider,
             subject: subject.to_owned(),
+            user_uuid: None,
             user_name: user_name.map(ToOwned::to_owned),
             email: Some("author@sap.com".to_owned()),
             given_name: Some("Thomas".to_owned()),
@@ -104,6 +107,18 @@ mod tests {
             Some("tutorials!t1"),
         );
         assert_eq!(check_sap_default_author(&ok_p).unwrap(), "I809764");
+
+        // 1b. Canonical BTP XSUAA sap.default token: sub is UUID, user_name is email, user_uuid is SAP ID
+        let mut ok_user_uuid = make_principal(
+            AuthProvider::Xsuaa,
+            Some("sap.default"),
+            Some("thomas.jung@sap.com"),
+            "3c9f1a2b-4d5e-4f6a-8b9c-0d1e2f3a4b5c",
+            vec!["openid", "tutorials-prod!t676072.Tutorial.Author"],
+            Some("tutorials-prod!t676072"),
+        );
+        ok_user_uuid.user_uuid = Some("I809764".to_owned());
+        assert_eq!(check_sap_default_author(&ok_user_uuid).unwrap(), "I809764");
 
         // 2. Valid direct scope + SAP ID in subject (when user_name is email)
         let ok_subject = make_principal(
@@ -392,7 +407,14 @@ mod tests {
         assert_eq!(owned[0].notification_number, 2);
 
         // Tags
-        assert_eq!(store.list_tags(Some(1)).await.unwrap().len(), 1);
+        assert_eq!(store.list_tags(Some(1), None).await.unwrap().len(), 1);
+        assert!(
+            store
+                .list_tags(Some(5000), Some(100))
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Slug availability is case-insensitive
         assert!(!store.is_slug_available("CAP-HELLO-WORLD").await.unwrap());

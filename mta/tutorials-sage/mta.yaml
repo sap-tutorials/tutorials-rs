@@ -18,7 +18,7 @@ modules:
     parameters:
       buildpack: binary_buildpack
       stack: cflinuxfs5
-      memory: 128M
+      memory: 512M
       disk-quota: 128M
       instances: 1
       command: chmod +x ./tutorials-sage-rs && exec ./tutorials-sage-rs
@@ -58,6 +58,7 @@ modules:
       - name: tutorials-sage-identity
       - name: tutorials-xsuaa
       - name: tutorials-cloud-logging
+      - name: tutorials-objectstore
 
 resources:
   - name: tutorials-principal-credstore
@@ -85,3 +86,9 @@ resources:
     optional: true
     parameters:
       service-name: ${cloud-logging-service-name}
+
+  - name: tutorials-objectstore
+    type: org.cloudfoundry.existing-service
+    optional: true
+    parameters:
+      service-name: tutorials-objectstore

@@ -9,7 +9,9 @@ use sap_hdbhelper_pool::{HanaPool, HanaPoolConfig};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing::{info, warn};
-use tutorials_sage_db::{HanaSageStore, InMemorySageStore, PrincipalKeyring, SageStore};
+use tutorials_sage_db::{
+    HanaSageStore, InMemorySageStore, PrincipalKeyring, S3ObjectStore, SageStore,
+};
 use tutorials_sage_rs::auth::{SageJwtBackend, XssecSageJwtBackend};
 use tutorials_sage_rs::build_router;
 use tutorials_sage_rs::config::SageServerArgs;
@@ -35,7 +37,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             HanaPoolConfig::default(),
         )?;
         info!(service = %args.hana_service_name, "connected HANA pool for tutorials-sage-rs");
-        Arc::new(HanaSageStore::new(pool))
+        let mut hana_store = HanaSageStore::new(pool);
+        match S3ObjectStore::from_btp_env(&btp_env) {
+            Ok(Some(s3)) => {
+                info!("initialized S3 objectstore client for SAGE release downloads");
+                hana_store = hana_store.with_object_store(s3);
+            }
+            Ok(None) => {
+                warn!(
+                    "no objectstore binding found; SAGE release downloads require HANA BLOB content"
+                );
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to initialize S3 objectstore client");
+            }
+        }
+        Arc::new(hana_store)
     };
 
     let jwt_backend: Option<Arc<dyn SageJwtBackend>> = match JwtValidator::from_env(&btp_env) {

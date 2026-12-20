@@ -2971,6 +2971,7 @@ dependencies = [
  "flate2",
  "hmac",
  "regex",
+ "reqwest",
  "sap-btp-env",
  "sap-btp-xssec",
  "sap-hdbhelper-pool",
@@ -2983,6 +2984,7 @@ dependencies = [
  "tutorials-naming",
  "tutorials-rules-vr",
  "tutorials-shell",
+ "wiremock",
 ]
 
 [[package]]

@@ -75,7 +75,17 @@ pub async fn authenticate_author(
         .await
         .map_err(|_| unauthorized_401("Invalid Bearer token"))?;
 
-    let sap_id = check_sap_default_author(&principal).map_err(sage_error_response)?;
+    let sap_id = check_sap_default_author(&principal).map_err(|err| {
+        tracing::warn!(
+            reason = %err,
+            origin = principal.origin.as_deref().unwrap_or(""),
+            has_user_uuid = principal.user_uuid.is_some(),
+            has_user_name = principal.user_name.is_some(),
+            scope_count = principal.scopes.len(),
+            "SAP-default author check rejected authenticated token"
+        );
+        sage_error_response(err)
+    })?;
 
     let fingerprint = keyring.and_then(|kr| {
         kr.fingerprint(

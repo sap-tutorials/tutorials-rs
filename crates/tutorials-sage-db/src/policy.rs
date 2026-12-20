@@ -60,7 +60,8 @@ pub fn is_valid_sap_id(s: &str) -> bool {
 /// Requires:
 /// 1. `Tutorial.Author` role (`has_local_scope("Tutorial.Author") || has_scope("Tutorial.Author")`).
 /// 2. Exact `origin == Some("sap.default")`.
-/// 3. A valid SAP ID (`^[CIDPS][0-9]{5,12}$`) in `principal.user_name` or `principal.subject`.
+/// 3. A valid SAP ID (`^[CIDPS][0-9]{5,12}$`) in `principal.user_uuid` (canonical XSUAA
+///    `sap.default` claim per `provider-principal.js`), `principal.user_name`, or `principal.subject`.
 ///
 /// Returns the verified SAP ID on success, or [`SageDbError::Forbidden`] (HTTP 403).
 pub fn check_sap_default_author(principal: &AuthenticatedPrincipal) -> Result<String, SageDbError> {
@@ -79,9 +80,15 @@ pub fn check_sap_default_author(principal: &AuthenticatedPrincipal) -> Result<St
     }
 
     let sap_id = principal
-        .user_name
+        .user_uuid
         .as_deref()
         .filter(|candidate| is_valid_sap_id(candidate))
+        .or_else(|| {
+            principal
+                .user_name
+                .as_deref()
+                .filter(|candidate| is_valid_sap_id(candidate))
+        })
         .or_else(|| is_valid_sap_id(&principal.subject).then_some(principal.subject.as_str()))
         .ok_or_else(|| {
             SageDbError::Forbidden(

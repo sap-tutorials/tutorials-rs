@@ -78,7 +78,11 @@ pub trait SageStore: Send + Sync {
     ) -> Result<Vec<MyOwnedTutorialRow>, SageDbError>;
 
     /// List read-only taxonomy tags (optionally capped to `top`).
-    async fn list_tags(&self, top: Option<usize>) -> Result<Vec<TagRow>, SageDbError>;
+    async fn list_tags(
+        &self,
+        top: Option<usize>,
+        skip: Option<usize>,
+    ) -> Result<Vec<TagRow>, SageDbError>;
 
     /// Case-insensitive slug availability check against `Tutorials` (`true` = available).
     async fn is_slug_available(&self, slug: &str) -> Result<bool, SageDbError>;
