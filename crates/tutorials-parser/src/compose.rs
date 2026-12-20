@@ -502,10 +502,19 @@ const ATTACHMENT_EXTS: &[&str] = &[
     "zip",
 ];
 
+fn normalize_repo_path(repo_name: &str) -> String {
+    if repo_name.contains('/') {
+        repo_name.to_string()
+    } else {
+        format!("sap-tutorials/{repo_name}")
+    }
+}
+
 fn resolve_image_urls(content: &str, repo: Option<&str>, branch: &str, slug: &str) -> String {
     let mut result = content.to_string();
     if let Some(repo_name) = repo.filter(|r| !r.is_empty()) {
-        let base = format!("{RAW_BASE_URL}/sap-tutorials/{repo_name}/{branch}/tutorials/{slug}");
+        let repo_path = normalize_repo_path(repo_name);
+        let base = format!("{RAW_BASE_URL}/{repo_path}/{branch}/tutorials/{slug}");
         result = MD_IMAGE_RE
             .replace_all(&result, |caps: &regex::Captures<'_>| {
                 let whole = &caps[0];
@@ -586,7 +595,8 @@ fn resolve_attachment_links(content: &str, repo: Option<&str>, branch: &str, slu
     let Some(repo_name) = repo.filter(|r| !r.is_empty()) else {
         return content.to_string();
     };
-    let base = format!("{RAW_BASE_URL}/sap-tutorials/{repo_name}/{branch}/tutorials/{slug}");
+    let repo_path = normalize_repo_path(repo_name);
+    let base = format!("{RAW_BASE_URL}/{repo_path}/{branch}/tutorials/{slug}");
     rewrite_non_image_links(content, |dest| {
         let lower = dest.to_ascii_lowercase();
         if lower.starts_with("http://")

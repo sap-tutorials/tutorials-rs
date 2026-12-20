@@ -88,11 +88,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
-    let webhook_secret = args
-        .github_webhook_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(SecretString::new);
+    let webhook_secret = match btp_env.credstore() {
+        Ok(creds) => match CredStoreClient::new(&creds, &args.credstore_namespace) {
+            Ok(client) => match client.read_password_value("GITHUB_WEBHOOK_SECRET").await {
+                Ok(Some(secret)) if !secret.expose().trim().is_empty() => {
+                    info!(
+                        namespace = %args.credstore_namespace,
+                        "loaded GITHUB_WEBHOOK_SECRET from CredStore"
+                    );
+                    Some(secret)
+                }
+                _ => args
+                    .github_webhook_secret
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(SecretString::new),
+            },
+            Err(_) => args
+                .github_webhook_secret
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(SecretString::new),
+        },
+        Err(_) => args
+            .github_webhook_secret
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(SecretString::new),
+    };
 
     let state = AppState {
         store,

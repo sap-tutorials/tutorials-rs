@@ -55,6 +55,21 @@ pub struct NormalizedDispatchEvent {
     pub deleted_slugs: Vec<String>,
     /// Changed `_snippets/*.md` repository-relative file paths.
     pub snippet_files: Vec<String>,
+    /// Optional CI GitHub Actions run ID (forwarded when invoked from `rebuild-content.yml`).
+    #[serde(default)]
+    pub github_run_id: Option<String>,
+    /// Optional CI GitHub Actions run number.
+    #[serde(default)]
+    pub github_run_number: Option<i32>,
+    /// Optional CI GitHub Actions run URL.
+    #[serde(default)]
+    pub github_run_url: Option<String>,
+    /// Optional source PR number.
+    #[serde(default)]
+    pub pr_number: Option<i32>,
+    /// Optional source PR URL.
+    #[serde(default)]
+    pub pr_url: Option<String>,
 }
 
 /// Validate a tutorial slug against the canonical charset `^[a-z0-9][a-z0-9-]*$` (length `1..=128`).
@@ -213,6 +228,16 @@ struct DispatchClientPayload {
     deleted_slugs: Option<StringOrVec>,
     #[serde(default, alias = "changedFiles")]
     changed_files: Option<StringOrVec>,
+    #[serde(default, alias = "githubRunId")]
+    github_run_id: Option<String>,
+    #[serde(default, alias = "githubRunNumber")]
+    github_run_number: Option<i32>,
+    #[serde(default, alias = "githubRunUrl")]
+    github_run_url: Option<String>,
+    #[serde(default, alias = "prNumber")]
+    pr_number: Option<i32>,
+    #[serde(default, alias = "prUrl")]
+    pr_url: Option<String>,
 }
 
 /// Parse a GitHub `repository_dispatch` (`event_type: "tutorial-updated"`) payload or a bare
@@ -354,6 +379,20 @@ pub fn parse_repository_dispatch(raw_json: &[u8]) -> Result<NormalizedDispatchEv
         scope,
         deleted_slugs: deleted_set.into_iter().collect(),
         snippet_files: snippet_set.into_iter().collect(),
+        github_run_id: payload
+            .github_run_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        github_run_number: payload.github_run_number.filter(|&n| n > 0),
+        github_run_url: payload
+            .github_run_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        pr_number: payload.pr_number.filter(|&n| n > 0),
+        pr_url: payload
+            .pr_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     })
 }
 
@@ -506,6 +545,11 @@ pub fn parse_github_push_webhook(raw_json: &[u8]) -> Result<NormalizedDispatchEv
         scope,
         deleted_slugs: deleted_slugs.into_iter().collect(),
         snippet_files: snippet_files.into_iter().collect(),
+        github_run_id: None,
+        github_run_number: None,
+        github_run_url: None,
+        pr_number: None,
+        pr_url: None,
     })
 }
 

@@ -5,7 +5,7 @@ use crate::auth::{ApiKeyVerifier, AuthCheck};
 use crate::binary_batch::{BINARY_BATCH_CONTENT_TYPE, decode_binary_batch};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -24,10 +24,13 @@ use tutorials_images::{
     BackfillConfig, BackfillSummary, BackfillWorker, GitHubAuth, GitHubTokenProvider, ImageRef,
     MAX_IMAGE_BYTES, extract_img_cdn_urls,
 };
-use tutorials_parser::{Channel, ComposeOptions, compose_tutorial, lint_tutorial_markdown};
+use tutorials_parser::{
+    Channel, ComposeOptions, LintSeverity, compose_tutorial, lint_tutorial_markdown,
+};
 use tutorials_publish_db::{
     AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, PublishDbError,
-    PublishStore, StepMetadata, TutorialMetadataInput,
+    PublishMonitorLogEntry, PublishMonitorRunInput, PublishStore, StepMetadata,
+    TutorialMetadataInput,
 };
 use tutorials_renderer::{TutorialRenderOptions, render_tutorial_full_doc};
 use tutorials_shell::{compute_phase_token, shell_hash};
@@ -815,11 +818,22 @@ pub async fn backfill_images_handler(
 ///
 /// Accepts EITHER `X-Hub-Signature-256` HMAC-SHA-256 (when `GITHUB_WEBHOOK_SECRET` is configured)
 /// OR `Authorization: Bearer <CONTENT_API_KEY>`.
+///
+/// Optional query parameter `?dryRun=true` runs fetch + parse + lint + zero-Hugo render without
+/// opening or committing a HANA publish session.
 pub async fn webhook_tutorial_updated_handler(
     State(state): State<AppState>,
+    Query(query_params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let dry_run = matches!(
+        query_params
+            .get("dryRun")
+            .or_else(|| query_params.get("dry_run"))
+            .map(String::as_str),
+        Some("true" | "1")
+    );
     let sig_header = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok());
@@ -896,6 +910,7 @@ pub async fn webhook_tutorial_updated_handler(
     let mut publish_metadata = Vec::new();
     let mut publish_body_texts = HashMap::new();
     let mut publish_branch_specs = HashMap::new();
+    let mut monitor_logs: Vec<PublishMonitorLogEntry> = Vec::new();
 
     // Load active __shell__ once if available so we can render + publish zero-Hugo!
     let active_shell = state
@@ -981,6 +996,29 @@ pub async fn webhook_tutorial_updated_handler(
                             }
                         }
 
+                        for finding in &lint_findings {
+                            if matches!(
+                                finding.severity,
+                                LintSeverity::Error | LintSeverity::Warning
+                            ) && monitor_logs.len() < 150
+                            {
+                                monitor_logs.push(PublishMonitorLogEntry {
+                                    phase: "validate".into(),
+                                    level: "WARN".into(),
+                                    slug: Some(composed.slug.clone()),
+                                    message: format!(
+                                        "[{}] line {}: {}",
+                                        finding.rule, finding.line, finding.message
+                                    ),
+                                    details: if finding.excerpt.is_empty() {
+                                        None
+                                    } else {
+                                        Some(finding.excerpt.clone())
+                                    },
+                                });
+                            }
+                        }
+
                         processed.push(json!({
                             "slug": composed.slug,
                             "title": composed.frontmatter.title,
@@ -995,6 +1033,13 @@ pub async fn webhook_tutorial_updated_handler(
                         }));
                     }
                     Err(err) => {
+                        monitor_logs.push(PublishMonitorLogEntry {
+                            phase: "validate".into(),
+                            level: "ERROR".into(),
+                            slug: Some(src.slug.clone()),
+                            message: format!("Parse failed: {err}"),
+                            details: None,
+                        });
                         failed.push(json!({
                             "slug": src.slug,
                             "stage": "parse",
@@ -1004,6 +1049,13 @@ pub async fn webhook_tutorial_updated_handler(
                 }
             }
             Err((slug, err)) => {
+                monitor_logs.push(PublishMonitorLogEntry {
+                    phase: "fetch".into(),
+                    level: "ERROR".into(),
+                    slug: Some(slug.clone()),
+                    message: format!("Source fetch failed: {err}"),
+                    details: None,
+                });
                 failed.push(json!({
                     "slug": slug,
                     "stage": "fetch",
@@ -1013,9 +1065,10 @@ pub async fn webhook_tutorial_updated_handler(
         }
     }
 
-    // Zero-Hugo server-side auto-publish when __shell__ is available and all targeted slugs parsed cleanly!
+    // Zero-Hugo server-side auto-publish when __shell__ is available, not dryRun, and all targeted slugs parsed cleanly!
     let mut published_version: Option<i32> = None;
-    if failed.is_empty() && !publish_files.is_empty() {
+    let mut publish_error: Option<String> = None;
+    if !dry_run && failed.is_empty() && !publish_files.is_empty() {
         let begin_res = state
             .store
             .begin_session(BeginSessionInput {
@@ -1026,81 +1079,229 @@ pub async fn webhook_tutorial_updated_handler(
             })
             .await;
 
-        if let Ok(begin) = begin_res {
-            let append_res = state
-                .store
-                .append_batch(AppendBatchInput {
-                    session_id: begin.session_id.clone(),
-                    files: publish_files,
-                    metadata: publish_metadata,
-                    body_texts: publish_body_texts,
-                    branch_specs: publish_branch_specs,
-                    is_server_render: false,
-                })
-                .await;
-
-            match append_res {
-                Ok(_) => match state
+        match begin_res {
+            Ok(begin) => {
+                let append_res = state
                     .store
-                    .commit_session(CommitSessionInput {
+                    .append_batch(AppendBatchInput {
                         session_id: begin.session_id.clone(),
-                        allow_revert_slugs: vec![],
-                        pipeline_token: None,
-                        concept_phase_token: None,
+                        files: publish_files,
+                        metadata: publish_metadata,
+                        body_texts: publish_body_texts,
+                        branch_specs: publish_branch_specs,
+                        is_server_render: false,
                     })
-                    .await
-                {
-                    Ok(committed) => {
-                        published_version = Some(committed.version);
-                        if !state.edge_invalidate_urls.is_empty() {
-                            let client = state.http_client.clone();
-                            let urls = state.edge_invalidate_urls.clone();
-                            let v = committed.version;
-                            tokio::spawn(async move {
-                                for url in urls {
-                                    let _ = client
-                                        .post(&url)
-                                        .timeout(Duration::from_secs(3))
-                                        .json(&json!({ "version": v }))
-                                        .send()
-                                        .await;
-                                }
-                            });
+                    .await;
+
+                match append_res {
+                    Ok(_) => match state
+                        .store
+                        .commit_session(CommitSessionInput {
+                            session_id: begin.session_id.clone(),
+                            allow_revert_slugs: vec![],
+                            pipeline_token: None,
+                            concept_phase_token: None,
+                        })
+                        .await
+                    {
+                        Ok(committed) => {
+                            published_version = Some(committed.version);
+                            if !state.edge_invalidate_urls.is_empty() {
+                                let client = state.http_client.clone();
+                                let urls = state.edge_invalidate_urls.clone();
+                                let v = committed.version;
+                                tokio::spawn(async move {
+                                    for url in urls {
+                                        let _ = client
+                                            .post(&url)
+                                            .timeout(Duration::from_secs(3))
+                                            .json(&json!({ "version": v }))
+                                            .send()
+                                            .await;
+                                    }
+                                });
+                            }
                         }
-                    }
+                        Err(err) => {
+                            warn!(error = %err, "zero-Hugo webhook commit failed; aborting session");
+                            publish_error = Some(format!("commit failed: {err}"));
+                            let _ = state
+                                .store
+                                .abort_session(&begin.session_id, Some("webhook commit failed"))
+                                .await;
+                        }
+                    },
                     Err(err) => {
-                        warn!(error = %err, "zero-Hugo webhook commit failed; aborting session");
+                        warn!(error = %err, "zero-Hugo webhook append failed; aborting session");
+                        publish_error = Some(format!("append failed: {err}"));
                         let _ = state
                             .store
-                            .abort_session(&begin.session_id, Some("webhook commit failed"))
+                            .abort_session(&begin.session_id, Some("webhook append failed"))
                             .await;
                     }
-                },
-                Err(err) => {
-                    warn!(error = %err, "zero-Hugo webhook append failed; aborting session");
-                    let _ = state
-                        .store
-                        .abort_session(&begin.session_id, Some("webhook append failed"))
-                        .await;
                 }
+            }
+            Err(err) => {
+                warn!(error = %err, "zero-Hugo webhook begin_session failed");
+                publish_error = Some(format!("begin failed: {err}"));
             }
         }
     }
 
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    // Record live ContentPublishRuns + ContentPublishRunLogs so both Admin-UI
+    // Content Publish Monitor and SAGE display zero-Hugo webhook runs automatically (#3447).
+    let mut publish_monitor_run_id: Option<String> = None;
+    if !dry_run {
+        let is_success =
+            publish_error.is_none() && failed.is_empty() && published_version.is_some();
+        let error_count = failed.len() + usize::from(publish_error.is_some());
+        if let Some(ref pe) = publish_error {
+            monitor_logs.push(PublishMonitorLogEntry {
+                phase: "publish".into(),
+                level: "ERROR".into(),
+                slug: slugs.first().cloned(),
+                message: pe.clone(),
+                details: None,
+            });
+        } else if let Some(ver) = published_version {
+            monitor_logs.push(PublishMonitorLogEntry {
+                phase: "complete".into(),
+                level: "INFO".into(),
+                slug: None,
+                message: format!(
+                    "Published {} tutorial(s) zero-Hugo to manifest v{ver} in {duration_ms}ms",
+                    processed.len()
+                ),
+                details: None,
+            });
+        }
+
+        let synthetic_run_id = match published_version {
+            Some(v) => format!("webhook-v{v}"),
+            None => {
+                let ts_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                format!("webhook-err-{ts_ms}")
+            }
+        };
+        let github_run_id = event.github_run_id.clone().unwrap_or(synthetic_run_id);
+        let workflow_name = if event.github_run_id.is_some() {
+            "Content Rebuild (Rust Fast-Path)".to_owned()
+        } else {
+            "Rust Zero-Hugo Webhook Publisher".to_owned()
+        };
+        let run_status = if is_success { "SUCCESS" } else { "FAILED" };
+        let current_phase = if is_success {
+            "complete"
+        } else if publish_error.is_some() {
+            "publish"
+        } else {
+            "validate"
+        };
+        let phase_label = if is_success {
+            "Completed (Rust zero-Hugo)"
+        } else {
+            "Failed (Rust webhook)"
+        };
+        let summary = published_version.map(|v| {
+            format!(
+                "Zero-Hugo published {} tutorial(s) to v{v} in {duration_ms}ms",
+                processed.len()
+            )
+        });
+        let error_summary = publish_error.clone().or_else(|| {
+            failed
+                .first()
+                .and_then(|f| f.get("error").and_then(Value::as_str))
+                .map(str::to_owned)
+        });
+        let initiator = if event.actor.is_empty() {
+            "webhook/rust".to_owned()
+        } else {
+            format!("webhook/{}", event.actor)
+        };
+
+        let monitor_input = PublishMonitorRunInput {
+            github_run_id,
+            github_run_number: event.github_run_number,
+            github_run_url: event.github_run_url.clone(),
+            workflow_name,
+            channel: event.environment.clone(),
+            mode: "slug-targeted".into(),
+            trigger_event: gh_event.to_owned(),
+            trigger_source: "rust-webhook".into(),
+            status: run_status.into(),
+            progress_pct: if is_success { 100 } else { 75 },
+            current_phase: current_phase.into(),
+            phase_label: phase_label.into(),
+            slugs: slugs.clone(),
+            published_count: if is_success {
+                processed.len() as i32
+            } else {
+                0
+            },
+            error_count: error_count as i32,
+            source_repo: if event.repository.is_empty() {
+                None
+            } else {
+                Some(event.repository.clone())
+            },
+            source_ref: if event.branch.is_empty() {
+                None
+            } else {
+                Some(event.branch.clone())
+            },
+            pr_number: event.pr_number,
+            pr_url: event.pr_url.clone(),
+            actor: if event.actor.is_empty() {
+                None
+            } else {
+                Some(event.actor.clone())
+            },
+            initiator,
+            manifest_version: published_version,
+            summary,
+            error_summary,
+            duration_ms: duration_ms.min(i32::MAX as u64) as i32,
+            logs: monitor_logs,
+        };
+
+        match state.store.record_publish_monitor_run(monitor_input).await {
+            Ok(id) if !id.is_empty() => publish_monitor_run_id = Some(id),
+            Ok(_) => {}
+            Err(err) => {
+                warn!(error = %err, "failed to record ContentPublishRuns entry (non-fatal)")
+            }
+        }
+    }
+
+    let status = if publish_error.is_some() {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+
     (
-        StatusCode::OK,
+        status,
         Json(json!({
             "mode": "slug-targeted",
+            "dryRun": dry_run,
             "repository": event.repository,
             "branch": event.branch,
             "sha": event.sha,
             "environment": event.environment,
             "publishedVersion": published_version,
+            "publishMonitorRunId": publish_monitor_run_id,
+            "publishError": publish_error,
             "processed": processed,
             "failed": failed,
             "deletedSlugs": event.deleted_slugs,
             "snippetFiles": event.snippet_files,
-            "durationMs": started.elapsed().as_millis() as u64,
+            "durationMs": duration_ms,
         })),
     )
         .into_response()

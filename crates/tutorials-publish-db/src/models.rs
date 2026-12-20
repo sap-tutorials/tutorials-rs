@@ -225,3 +225,109 @@ pub struct PublishTimingPhase {
     pub duration_ms: u64,
     pub rows_written: usize,
 }
+
+/// Structured log entry persisted into `ContentPublishRunLogs` (#3447).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishMonitorLogEntry {
+    pub phase: String,
+    /// `INFO`, `WARN`, or `ERROR`.
+    pub level: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub details: Option<String>,
+}
+
+/// Input to upsert a live `ContentPublishRuns` record + append `ContentPublishRunLogs`
+/// so Admin-UI Content Publish Monitor and SAGE reflect server-side webhook rebuilds (#3447 / #3529).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishMonitorRunInput {
+    pub github_run_id: String,
+    #[serde(default)]
+    pub github_run_number: Option<i32>,
+    #[serde(default)]
+    pub github_run_url: Option<String>,
+    pub workflow_name: String,
+    /// `qa`, `dev`, or `prod`.
+    pub channel: String,
+    /// e.g. `slug-targeted`.
+    pub mode: String,
+    /// e.g. `push` or `repository_dispatch`.
+    pub trigger_event: String,
+    /// e.g. `rust-webhook`.
+    pub trigger_source: String,
+    /// `QUEUED`, `RUNNING`, `SUCCESS`, `PARTIAL`, `FAILED`, or `CANCELLED`.
+    pub status: String,
+    pub progress_pct: i32,
+    pub current_phase: String,
+    pub phase_label: String,
+    #[serde(default)]
+    pub slugs: Vec<String>,
+    pub published_count: i32,
+    pub error_count: i32,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub pr_number: Option<i32>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    pub initiator: String,
+    #[serde(default)]
+    pub manifest_version: Option<i32>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+    pub duration_ms: i32,
+    #[serde(default)]
+    pub logs: Vec<PublishMonitorLogEntry>,
+}
+
+/// Build the canonical `previewUrls` JSON array matching `packages/core/publish-monitor.js`.
+#[must_use]
+pub fn build_preview_urls_json(slugs: &[String], channel: &str) -> String {
+    let ch = match channel.trim().to_ascii_lowercase().as_str() {
+        "qa" => "qa",
+        "dev" => "dev",
+        _ => "prod",
+    };
+    let prod_origin = std::env::var("PUBLIC_PORTAL_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://developers.sap.com".to_owned());
+    let prod_origin = prod_origin.trim_end_matches('/');
+    let dev_origin = std::env::var("APPROUTER_DEV_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            "https://tutorial-system-dev-tutorials-approuter.cfapps.eu10-005.hana.ondemand.com"
+                .to_owned()
+        });
+    let dev_origin = dev_origin.trim_end_matches('/');
+
+    let entries: Vec<serde_json::Value> = slugs
+        .iter()
+        .take(25)
+        .map(|raw_slug| {
+            let slug = raw_slug.trim().to_ascii_lowercase();
+            let url = match ch {
+                "qa" => format!("{prod_origin}/tutorials-qa/{slug}"),
+                "dev" => format!("{dev_origin}/tutorials/{slug}"),
+                _ => format!("{prod_origin}/tutorials/{slug}"),
+            };
+            serde_json::json!({
+                "slug": slug,
+                "url": url,
+                "channel": ch,
+            })
+        })
+        .collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
