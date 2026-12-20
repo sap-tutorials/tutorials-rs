@@ -107,6 +107,89 @@ pub async fn fetch_news_detail(
     })
 }
 
+const SAP_NEWS_RSS_URL: &str = "https://news.sap.com/feed/";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentNewsItem {
+    pub title: String,
+    pub link: String,
+    pub published_at: Option<String>,
+    pub summary: String,
+}
+
+static RE_RSS_ITEM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<item\b[^>]*>(.*?)</item>").unwrap());
+static RE_RSS_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+static RE_RSS_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<link[^>]*>(.*?)</link>").unwrap());
+static RE_RSS_PUBDATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<pubDate[^>]*>(.*?)</pubDate>").unwrap());
+static RE_RSS_DESC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<description[^>]*>(.*?)</description>").unwrap());
+
+fn strip_cdata_and_tags(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(trimmed);
+    let no_tags = RE_TAGS.replace_all(inner, " ");
+    collapse_ws(&no_tags)
+}
+
+/// Fetch recent SAP News Center RSS items (`get_recent_news`), fail-open to `[]` on error.
+pub async fn fetch_recent_news(client: &reqwest::Client, limit: usize) -> Vec<RecentNewsItem> {
+    let cap = limit.clamp(1, 50);
+    let resp = match client
+        .get(SAP_NEWS_RSS_URL)
+        .timeout(Duration::from_secs(10))
+        .header("User-Agent", "tutorials-mcp-rs/0.1")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Vec::new(),
+    };
+    let xml = match resp.text().await {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    RE_RSS_ITEM
+        .captures_iter(&xml)
+        .take(cap)
+        .filter_map(|cap_item| {
+            let block = &cap_item[1];
+            let title = RE_RSS_TITLE
+                .captures(block)
+                .map(|c| strip_cdata_and_tags(&c[1]))
+                .unwrap_or_default();
+            let link = RE_RSS_LINK
+                .captures(block)
+                .map(|c| strip_cdata_and_tags(&c[1]))
+                .unwrap_or_default();
+            if title.is_empty() && link.is_empty() {
+                return None;
+            }
+            let published_at = RE_RSS_PUBDATE
+                .captures(block)
+                .map(|c| strip_cdata_and_tags(&c[1]))
+                .filter(|s| !s.is_empty());
+            let summary = RE_RSS_DESC
+                .captures(block)
+                .map(|c| strip_cdata_and_tags(&c[1]))
+                .unwrap_or_default();
+            Some(RecentNewsItem {
+                title,
+                link,
+                published_at,
+                summary,
+            })
+        })
+        .collect()
+}
+
 fn collapse_ws(s: &str) -> String {
     RE_WS.replace_all(s, " ").trim().to_owned()
 }

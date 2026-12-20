@@ -1,7 +1,7 @@
 //! Curated MCP tool definitions and dispatchers for `/mcp-auth/api`, `/mcp-pat/*`,
 //! `/mcp/search`, `/mcp/graph`, and `/mcp/homepage`.
 
-use crate::news::fetch_news_detail;
+use crate::news::{fetch_news_detail, fetch_recent_news};
 use crate::protocol::{ToolDefinition, tool_error, tool_result_json};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -321,6 +321,21 @@ fn search_tools() -> Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "analyze_and_ground_sap_prompt",
+            description: "Analyze and ground an SAP developer prompt with SAP Naming Center fixes, Knowledge Graph concepts, prerequisites, and a deterministic structured blueprint.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string" },
+                    "targetRuntime": { "type": "string" },
+                    "domains": { "type": "array", "items": { "type": "string" } },
+                    "pillars": { "type": "array", "items": { "type": "string" } },
+                    "guardrails": { "type": "array", "items": { "type": "string" } },
+                    "jouleSolutionType": { "type": "string" }
+                }
+            }),
+        },
     ]
 }
 
@@ -379,17 +394,55 @@ fn graph_tools() -> Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "kg_prerequisites",
+            description: "List prerequisite tutorials to learn before a target tutorial slug.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tutorial_slug": { "type": "string" },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "kg_what_to_learn_next",
+            description: "Recommend follow-up tutorials to learn after a completed tutorial slug.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tutorial_slug": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }),
+        },
     ]
 }
 
 fn homepage_tools() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
+            name: "get_recent_news",
+            description: "Fetch recent SAP News Center developer announcements and articles.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 50 } }
+            }),
+        },
+        ToolDefinition {
             name: "get_news_detail",
             description: "Fetch and extract clean text from an allowlisted SAP news article URL.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "url": { "type": "string" } }
+            }),
+        },
+        ToolDefinition {
+            name: "get_recent_videos",
+            description: "List recent SAP Developers YouTube videos.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 50 } }
             }),
         },
         ToolDefinition {
@@ -901,6 +954,15 @@ async fn dispatch_search_tool(
                 .map_err(fmt_db_err)?;
             serde_json::to_value(rows).map_err(|e| e.to_string())
         }
+        "analyze_and_ground_sap_prompt" => {
+            if !ctx.prompt_optimizer_enabled {
+                return Err("Prompt Optimizer is currently disabled.".to_owned());
+            }
+            ctx.forwarder
+                .analyze_sap_prompt(args.clone())
+                .await
+                .map_err(fmt_db_err)
+        }
         _ => Err(format!("Unknown search tool: {name}")),
     }
 }
@@ -959,6 +1021,40 @@ async fn dispatch_graph_tool(
                 .map_err(fmt_db_err)?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "kg_prerequisites" => {
+            let slug = str_arg(args, "tutorial_slug")
+                .or_else(|| str_arg(args, "slug"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let depth = usize_clamped(args, "depth", 10, 1, 50);
+            if slug.is_empty() {
+                return Ok(json!([]));
+            }
+            match ctx.store.kg_neighborhood(&slug, 1, has_prerelease).await {
+                Ok(nb) => {
+                    let slice: Vec<_> = nb.prerequisites.into_iter().take(depth).collect();
+                    serde_json::to_value(slice).map_err(|e| e.to_string())
+                }
+                Err(_) => Ok(json!([])),
+            }
+        }
+        "kg_what_to_learn_next" => {
+            let slug = str_arg(args, "tutorial_slug")
+                .or_else(|| str_arg(args, "slug"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let limit = usize_clamped(args, "limit", 10, 1, 50);
+            if slug.is_empty() {
+                return Ok(json!([]));
+            }
+            match ctx.store.kg_neighborhood(&slug, 1, has_prerelease).await {
+                Ok(nb) => {
+                    let slice: Vec<_> = nb.what_to_learn_next.into_iter().take(limit).collect();
+                    serde_json::to_value(slice).map_err(|e| e.to_string())
+                }
+                Err(_) => Ok(json!([])),
+            }
+        }
         _ => Err(format!("Unknown graph tool: {name}")),
     }
 }
@@ -969,10 +1065,20 @@ async fn dispatch_homepage_tool(
     ctx: &ToolContext<'_>,
 ) -> Result<Value, String> {
     match name {
+        "get_recent_news" => {
+            let limit = usize_clamped(args, "limit", 10, 1, 50);
+            let items = fetch_recent_news(ctx.http_client, limit).await;
+            serde_json::to_value(items).map_err(|e| e.to_string())
+        }
         "get_news_detail" => {
             let url = str_arg(args, "url").ok_or_else(|| "url is required".to_owned())?;
             let res = fetch_news_detail(ctx.http_client, &url).await?;
             serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "get_recent_videos" => {
+            let limit = usize_clamped(args, "limit", 10, 1, 50);
+            let rows = ctx.store.get_recent_videos(limit).await.unwrap_or_default();
+            serde_json::to_value(rows).map_err(|e| e.to_string())
         }
         "get_my_recommended_tutorials" => {
             let user = require_user(ctx)?;

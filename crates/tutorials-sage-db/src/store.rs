@@ -146,6 +146,12 @@ pub trait SageStore: Send + Sync {
     /// Load the `.vsix` binary for `"latest"` or an explicit semantic version (`404` if missing).
     async fn load_sage_release_asset(&self, version: &str)
     -> Result<SageReleaseAsset, SageDbError>;
+
+    /// Load the active `__shell__` HTML chrome from HANA (`ContentCurrent` → active `ContentFiles`)
+    /// so `POST /preview/render` splices tutorial markup into full SAP Horizon styling zero-Hugo.
+    async fn load_active_shell_html(&self) -> Result<Option<String>, SageDbError> {
+        Ok(None)
+    }
 }
 
 // ---------------------------------------------------------------------------
