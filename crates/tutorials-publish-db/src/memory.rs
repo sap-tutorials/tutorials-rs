@@ -60,6 +60,7 @@ struct ManifestRow {
     file_count: usize,
     total_size_bytes: u64,
     publish_duration_ms: u64,
+    pipeline_token: Option<String>,
     concept_phase_token: Option<String>,
 }
 
@@ -201,6 +202,7 @@ impl InMemoryPublishStore {
                 file_count: 1,
                 total_size_bytes: raw_shell_html.len() as u64,
                 publish_duration_ms: 0,
+                pipeline_token: None,
                 concept_phase_token: None,
             },
         );
@@ -331,6 +333,7 @@ impl PublishStore for InMemoryPublishStore {
                 file_count: 0,
                 total_size_bytes: 0,
                 publish_duration_ms: 0,
+                pipeline_token: None,
                 concept_phase_token: None,
             },
         );
@@ -611,6 +614,7 @@ impl PublishStore for InMemoryPublishStore {
         };
         Ok(PriorManifestTokens {
             active_version: Some(active.version),
+            pipeline_token: active.pipeline_token.clone(),
             concept_phase_token: active.concept_phase_token.clone(),
             prior_shell_hash,
         })
@@ -822,6 +826,7 @@ impl PublishStore for InMemoryPublishStore {
             m.file_count = file_count;
             m.total_size_bytes = total_size_bytes;
             m.publish_duration_ms = duration_ms;
+            m.pipeline_token = input.pipeline_token;
             m.concept_phase_token = input.concept_phase_token;
         }
 

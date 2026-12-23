@@ -1126,43 +1126,54 @@ pub async fn webhook_tutorial_updated_handler(
                     .await;
 
                 match append_res {
-                    Ok(_) => match state
-                        .store
-                        .commit_session(CommitSessionInput {
-                            session_id: begin.session_id.clone(),
-                            allow_revert_slugs: vec![],
-                            pipeline_token: None,
-                            concept_phase_token: None,
-                        })
-                        .await
-                    {
-                        Ok(committed) => {
-                            published_version = Some(committed.version);
-                            if !state.edge_invalidate_urls.is_empty() {
-                                let client = state.http_client.clone();
-                                let urls = state.edge_invalidate_urls.clone();
-                                let v = committed.version;
-                                tokio::spawn(async move {
-                                    for url in urls {
-                                        let _ = client
-                                            .post(&url)
-                                            .timeout(Duration::from_secs(3))
-                                            .json(&json!({ "version": v }))
-                                            .send()
-                                            .await;
-                                    }
-                                });
+                    Ok(_) => {
+                        // Preserve the prior ACTIVE manifest's pipeline_token and
+                        // concept_phase_token so a zero-Hugo single/multi-slug webhook
+                        // does not blank them to NULL and trigger an unnecessary full
+                        // re-publish / concept re-render on the next Hugo CI run (#3595).
+                        let prior_tokens = state
+                            .store
+                            .load_prior_manifest_tokens()
+                            .await
+                            .unwrap_or_default();
+                        match state
+                            .store
+                            .commit_session(CommitSessionInput {
+                                session_id: begin.session_id.clone(),
+                                allow_revert_slugs: vec![],
+                                pipeline_token: prior_tokens.pipeline_token,
+                                concept_phase_token: prior_tokens.concept_phase_token,
+                            })
+                            .await
+                        {
+                            Ok(committed) => {
+                                published_version = Some(committed.version);
+                                if !state.edge_invalidate_urls.is_empty() {
+                                    let client = state.http_client.clone();
+                                    let urls = state.edge_invalidate_urls.clone();
+                                    let v = committed.version;
+                                    tokio::spawn(async move {
+                                        for url in urls {
+                                            let _ = client
+                                                .post(&url)
+                                                .timeout(Duration::from_secs(3))
+                                                .json(&json!({ "version": v }))
+                                                .send()
+                                                .await;
+                                        }
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "zero-Hugo webhook commit failed; aborting session");
+                                publish_error = Some(format!("commit failed: {err}"));
+                                let _ = state
+                                    .store
+                                    .abort_session(&begin.session_id, Some("webhook commit failed"))
+                                    .await;
                             }
                         }
-                        Err(err) => {
-                            warn!(error = %err, "zero-Hugo webhook commit failed; aborting session");
-                            publish_error = Some(format!("commit failed: {err}"));
-                            let _ = state
-                                .store
-                                .abort_session(&begin.session_id, Some("webhook commit failed"))
-                                .await;
-                        }
-                    },
+                    }
                     Err(err) => {
                         warn!(error = %err, "zero-Hugo webhook append failed; aborting session");
                         publish_error = Some(format!("append failed: {err}"));

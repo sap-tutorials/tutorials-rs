@@ -1431,7 +1431,7 @@ impl PublishStore for HanaPublishStore {
         let p = self.prefix()?;
         let conn = self.pool.get().await?;
         let sql = format!(
-            r#"SELECT TOP 1 "VERSION", "CONCEPTPHASETOKEN" FROM "{p}_CONTENTMANIFEST" WHERE "STATUS" = 'ACTIVE' ORDER BY "VERSION" DESC"#
+            r#"SELECT TOP 1 "VERSION", "PIPELINETOKEN", "CONCEPTPHASETOKEN" FROM "{p}_CONTENTMANIFEST" WHERE "STATUS" = 'ACTIVE' ORDER BY "VERSION" DESC"#
         );
         let mut rs = conn.connection().query(&sql).await?;
         let Some(row) = rs.next_row().await? else {
@@ -1439,6 +1439,7 @@ impl PublishStore for HanaPublishStore {
         };
         let mut iter = row.into_iter();
         let active_version = next_opt_i32(&mut iter).await?;
+        let pipeline_token = next_opt_string(&mut iter).await?;
         let concept_phase_token = next_opt_string(&mut iter).await?;
         drop(rs);
 
@@ -1460,6 +1461,7 @@ impl PublishStore for HanaPublishStore {
 
         Ok(PriorManifestTokens {
             active_version,
+            pipeline_token,
             concept_phase_token,
             prior_shell_hash,
         })

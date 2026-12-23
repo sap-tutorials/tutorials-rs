@@ -16,7 +16,10 @@ use tutorials_catalog_html::{
     TopicTutorialItem,
 };
 use tutorials_images::GitHubAuth;
-use tutorials_publish_db::{InMemoryPublishStore, PublishConfig};
+use tutorials_publish_db::{
+    AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, InMemoryPublishStore,
+    PublishConfig, PublishStore,
+};
 use tutorials_publisher_rs::auth::ApiKeyVerifier;
 use tutorials_publisher_rs::binary_batch::{
     BINARY_BATCH_CONTENT_TYPE, BinaryBatchHeader, BinaryFileDescriptor, encode_binary_batch,
@@ -587,9 +590,36 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     let store = Arc::new(InMemoryPublishStore::new(PublishConfig {
         delta_write: true,
         delta_read: true,
+        delta_skip_carry_forward: true,
         ..PublishConfig::default()
     }));
-    store.seed_shell(0, TEST_SHELL_V1).await;
+    // Seed an active prior manifest (v1) with __shell__, pipeline_token, and concept_phase_token
+    // so we verify zero-Hugo webhook commits preserve both tokens instead of blanking them to NULL (#3595).
+    let s0 = store
+        .begin_session(BeginSessionInput::default())
+        .await
+        .unwrap();
+    store
+        .append_batch(AppendBatchInput {
+            session_id: s0.session_id.clone(),
+            files: vec![FileEntry {
+                slug: "__shell__".into(),
+                gzipped_html: gzip(TEST_SHELL_V1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    store
+        .commit_session(CommitSessionInput {
+            session_id: s0.session_id,
+            allow_revert_slugs: vec![],
+            pipeline_token: Some("584a29b3e000".into()),
+            concept_phase_token: Some("concept-tok-v1".into()),
+        })
+        .await
+        .unwrap();
     let mut state = test_state(store.clone(), Some(TEST_API_KEY), vec![]);
     state.webhook_secret = Some(SecretString::new("whsec_test_123"));
     state.github_raw_base_url = mock.uri();
@@ -622,7 +652,7 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let val: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(val["mode"], "slug-targeted");
-    assert_eq!(val["publishedVersion"], 1);
+    assert_eq!(val["publishedVersion"], 2);
     assert_eq!(val["processed"].as_array().unwrap().len(), 1);
     assert_eq!(val["processed"][0]["slug"], "cap-webhook");
     assert_eq!(val["processed"][0]["title"], "Webhook CAP Tutorial");
@@ -631,6 +661,15 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     assert_eq!(val["processed"][0]["hasRulesVr"], true);
     assert_eq!(val["processed"][0]["renderedZeroHugo"], true);
     assert!(val["failed"].as_array().unwrap().is_empty());
+
+    // Verify pipeline_token and concept_phase_token were preserved across the zero-Hugo webhook commit!
+    let after_tokens = store.load_prior_manifest_tokens().await.unwrap();
+    assert_eq!(after_tokens.active_version, Some(2));
+    assert_eq!(after_tokens.pipeline_token.as_deref(), Some("584a29b3e000"));
+    assert_eq!(
+        after_tokens.concept_phase_token.as_deref(),
+        Some("concept-tok-v1")
+    );
 
     // Verify the zero-Hugo rendered HTML BLOB was committed to ContentCurrent!
     let committed_blob = store.get_current_blob("cap-webhook").await.unwrap();
@@ -646,11 +685,11 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     // Verify ContentPublishRuns + ContentPublishRunLogs were recorded for Admin-UI & SAGE!
     let monitor_runs = store.publish_monitor_runs().await;
     assert_eq!(monitor_runs.len(), 1);
-    assert_eq!(monitor_runs[0].github_run_id, "webhook-v1");
+    assert_eq!(monitor_runs[0].github_run_id, "webhook-v2");
     assert_eq!(monitor_runs[0].status, "SUCCESS");
     assert_eq!(monitor_runs[0].channel, "prod");
     assert_eq!(monitor_runs[0].trigger_source, "rust-webhook");
-    assert_eq!(monitor_runs[0].manifest_version, Some(1));
+    assert_eq!(monitor_runs[0].manifest_version, Some(2));
     assert_eq!(monitor_runs[0].slugs, vec!["cap-webhook".to_owned()]);
     assert!(!monitor_runs[0].logs.is_empty());
 }
