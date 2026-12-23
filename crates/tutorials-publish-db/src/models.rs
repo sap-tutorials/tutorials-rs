@@ -213,6 +213,7 @@ pub struct CommitSessionOutput {
 #[serde(rename_all = "camelCase")]
 pub struct PriorManifestTokens {
     pub active_version: Option<i32>,
+    pub pipeline_token: Option<String>,
     pub concept_phase_token: Option<String>,
     pub prior_shell_hash: Option<String>,
 }
