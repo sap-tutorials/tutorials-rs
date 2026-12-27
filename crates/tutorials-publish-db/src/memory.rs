@@ -4,8 +4,8 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, RevertRecord,
-    TutorialMetadataInput,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput,
+    RepoCatalogEntry, RevertRecord, TutorialMetadataInput, is_contribution_repo,
 };
 use crate::sql::{
     CONCEPT_DIGEST_PROBES, LOCK_NAME, compute_digest_from_probe_results,
@@ -89,6 +89,7 @@ struct MemoryState {
     concepts: Vec<ConceptInput>,
     topics: Vec<TopicDetailInput>,
     channels: Vec<ChannelDetailInput>,
+    repo_catalog: HashMap<String, RepoCatalogEntry>,
     concept_digest_override: Option<String>,
     cache_generation: u64,
     publish_monitor_runs: Vec<PublishMonitorRunInput>,
@@ -153,6 +154,15 @@ impl InMemoryPublishStore {
     /// Seed published channels returned by [`PublishStore::load_published_channels`].
     pub async fn seed_channels(&self, channels: Vec<ChannelDetailInput>) {
         self.state.write().await.channels = channels;
+    }
+
+    /// Seed `RepoCatalog` ownership entries keyed by lowercase slug.
+    pub async fn seed_repo_catalog(&self, entries: Vec<RepoCatalogEntry>) {
+        let mut st = self.state.write().await;
+        for entry in entries {
+            st.repo_catalog
+                .insert(entry.slug.trim().to_ascii_lowercase(), entry);
+        }
     }
 
     /// Override the digest returned by [`PublishStore::compute_concept_input_digest`].
@@ -388,9 +398,7 @@ impl PublishStore for InMemoryPublishStore {
             }
             if let Some(repo) = file.source_repo.as_deref() {
                 source_repos_by_slug.insert(file.slug.as_str(), repo);
-                if is_public
-                    && repo.ends_with("-Contribution")
-                    && blocked_set.insert(file.slug.clone())
+                if is_public && is_contribution_repo(repo) && blocked_set.insert(file.slug.clone())
                 {
                     tracing::warn!(
                         slug = %file.slug,
@@ -406,7 +414,7 @@ impl PublishStore for InMemoryPublishStore {
         if is_public {
             for meta in &input.metadata {
                 if let Some(repo) = source_repos_by_slug.get(meta.slug.as_str())
-                    && repo.ends_with("-Contribution")
+                    && is_contribution_repo(repo)
                     && blocked_set.insert(meta.slug.clone())
                 {
                     blocked_contribution_slugs.push(meta.slug.clone());
@@ -414,7 +422,7 @@ impl PublishStore for InMemoryPublishStore {
             }
             for slug in input.body_texts.keys().chain(input.branch_specs.keys()) {
                 if let Some(repo) = source_repos_by_slug.get(slug.as_str())
-                    && repo.ends_with("-Contribution")
+                    && is_contribution_repo(repo)
                     && blocked_set.insert(slug.clone())
                 {
                     blocked_contribution_slugs.push(slug.clone());
@@ -901,6 +909,21 @@ impl PublishStore for InMemoryPublishStore {
             st.publish_monitor_runs.push(input);
         }
         Ok(Uuid::new_v4().to_string())
+    }
+
+    async fn load_repo_catalog_entries(
+        &self,
+        slugs: &[String],
+    ) -> Result<HashMap<String, RepoCatalogEntry>, PublishDbError> {
+        let st = self.state.read().await;
+        let mut out = HashMap::new();
+        for slug in slugs {
+            let key = slug.trim().to_ascii_lowercase();
+            if let Some(entry) = st.repo_catalog.get(&key) {
+                out.insert(key, entry.clone());
+            }
+        }
+        Ok(out)
     }
 
     async fn health_check(&self) -> Result<(), PublishDbError> {

@@ -8,8 +8,9 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, RevertRecord,
-    SeoFeedRows, SeoSlugRow, SeoTutorialRow, TutorialMetadataInput, build_preview_urls_json,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput,
+    RepoCatalogEntry, RevertRecord, SeoFeedRows, SeoSlugRow, SeoTutorialRow, TutorialMetadataInput,
+    build_preview_urls_json, is_contribution_repo,
 };
 use crate::sql::{
     BLOB_BATCH_SIZE, CONCEPT_DIGEST_PROBES, LOCK_NAME, RawLiveTag, SQL_CHUNK_SIZE,
@@ -1035,9 +1036,7 @@ impl PublishStore for HanaPublishStore {
             }
             if let Some(repo) = file.source_repo.as_deref() {
                 source_repos_by_slug.insert(file.slug.as_str(), repo);
-                if is_public
-                    && repo.ends_with("-Contribution")
-                    && blocked_set.insert(file.slug.clone())
+                if is_public && is_contribution_repo(repo) && blocked_set.insert(file.slug.clone())
                 {
                     tracing::warn!(
                         slug = %file.slug,
@@ -1051,7 +1050,7 @@ impl PublishStore for HanaPublishStore {
         if is_public {
             for meta in &input.metadata {
                 if let Some(repo) = source_repos_by_slug.get(meta.slug.as_str())
-                    && repo.ends_with("-Contribution")
+                    && is_contribution_repo(repo)
                     && blocked_set.insert(meta.slug.clone())
                 {
                     blocked_contribution_slugs.push(meta.slug.clone());
@@ -1059,7 +1058,7 @@ impl PublishStore for HanaPublishStore {
             }
             for slug in input.body_texts.keys().chain(input.branch_specs.keys()) {
                 if let Some(repo) = source_repos_by_slug.get(slug.as_str())
-                    && repo.ends_with("-Contribution")
+                    && is_contribution_repo(repo)
                     && blocked_set.insert(slug.clone())
                 {
                     blocked_contribution_slugs.push(slug.clone());
@@ -3038,6 +3037,60 @@ impl PublishStore for HanaPublishStore {
         }
 
         Ok(run_id)
+    }
+
+    async fn load_repo_catalog_entries(
+        &self,
+        slugs: &[String],
+    ) -> Result<HashMap<String, RepoCatalogEntry>, PublishDbError> {
+        let normalized: Vec<String> = slugs
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if normalized.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let p = validated_table_prefix(&self.config.namespace)?;
+        let conn = self.pool.get().await?;
+        let mut out = HashMap::with_capacity(normalized.len());
+
+        for chunk in normalized.chunks(SQL_CHUNK_SIZE) {
+            let ph = placeholders(chunk.len());
+            let sql = format!(
+                r#"SELECT "SLUG", "OWNER", "REPO", "BRANCH" FROM "{p}_REPOCATALOG" WHERE LOWER("SLUG") IN ({ph})"#
+            );
+            let params: Vec<HdbValue<'_>> =
+                chunk.iter().map(|s| HdbValue::STRING(s.clone())).collect();
+            let mut rs = exec_query_params(&conn, &sql, params).await?;
+            while let Some(row) = rs.next_row().await? {
+                let mut iter = row.into_iter();
+                let Some(slug) = next_opt_string(&mut iter).await? else {
+                    continue;
+                };
+                let owner = next_opt_string(&mut iter).await?;
+                let Some(repo) = next_opt_string(&mut iter)
+                    .await?
+                    .filter(|r| !r.trim().is_empty())
+                else {
+                    continue;
+                };
+                let branch = next_opt_string(&mut iter).await?;
+                let key = slug.trim().to_ascii_lowercase();
+                out.insert(
+                    key,
+                    RepoCatalogEntry {
+                        slug,
+                        owner,
+                        repo,
+                        branch,
+                    },
+                );
+            }
+        }
+
+        Ok(out)
     }
 
     async fn health_check(&self) -> Result<(), PublishDbError> {

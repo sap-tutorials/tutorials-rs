@@ -3,12 +3,13 @@
 
 use crate::error::McpDbError;
 use crate::models::{
-    ChannelHit, CommunityEventHit, CompletedStepsResult, ConceptResource, KgCommunityResult,
-    KgLearningPathResult, KgLearningPathStep, KgNeighborhoodResult, KgSearchConceptsResult,
-    MissionDetail, MissionListItem, MyEventItem, MyMemoriesResult, MyMissionItem, MyTutorialItem,
-    OwnedTutorialItem, PatValidationResult, RecommendedItem, ResolvedUser, ResourceListEntry,
-    SapTermHit, SearchTutorialHit, SharedConceptItem, SlugAvailability, TaxonomyTagItem,
-    TechEdSessionHit, TutorialContentBlob, TutorialFeedbackItem, TutorialResource, TutorialSummary,
+    ChannelHit, CommunityEventHit, CompletedStepsResult, ConceptResource, JwtPrincipalClaims,
+    JwtTokenKind, KgCommunityResult, KgLearningPathResult, KgLearningPathStep,
+    KgNeighborhoodResult, KgSearchConceptsResult, MissionDetail, MissionListItem, MyEventItem,
+    MyMemoriesResult, MyMissionItem, MyTutorialItem, OwnedTutorialItem, PatValidationResult,
+    RecommendedItem, ResolvedUser, ResourceListEntry, SapTermHit, SearchTutorialHit,
+    SharedConceptItem, SlugAvailability, TaxonomyTagItem, TechEdSessionHit, TutorialContentBlob,
+    TutorialFeedbackItem, TutorialResource, TutorialSummary,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -20,6 +21,20 @@ pub const MEMORY_CATEGORIES: [&str; 4] = [
     "environment_tooling",
     "response_preferences",
     "learning_goals",
+];
+
+/// Privileged application roles stripped from non-`sap.default` human tokens
+/// (exact parity with `PRIVILEGED_PRINCIPAL_ROLES` in `packages/core/provider-principal.js`).
+pub const PRIVILEGED_PRINCIPAL_ROLES: [&str; 9] = [
+    "Admin",
+    "SuperAdmin",
+    "ContentAuthor",
+    "Tutorial.Author",
+    "KnowledgeGraph.Admin",
+    "PersonalDataManagerUser",
+    "DataRetentionManagerUser",
+    "ConsolidationScope",
+    "MobileApp",
 ];
 
 /// Maximum rows returned by `list_resource_slugs` (matches `mcp-resources.js#RESOURCE_LIST_CAP`).
@@ -38,16 +53,12 @@ pub trait McpStore: Send + Sync {
     /// `read`/`write`/`admin` scopes, and triggers a non-blocking `LASTUSEDAT` update.
     async fn validate_pat(&self, raw_pat: &str) -> Result<PatValidationResult, McpDbError>;
 
-    /// Resolve a JWT caller via `(issuer, subject)` in `UserIdentities`, falling back ONLY
-    /// to canonical `Users.sapId`. Never auto-links by email (#3306).
+    /// Resolve a JWT caller via `(issuer, subject)` in `UserIdentities`, falling back to
+    /// `Users.sapId` ONLY when `claims` satisfies [`is_sap_default_principal`] (#3306).
+    /// Strips privileged roles when `claims` is not an XSUAA `sap.default` principal.
     async fn resolve_jwt_user(
         &self,
-        issuer: &str,
-        subject: &str,
-        email: Option<&str>,
-        sap_id_hint: Option<&str>,
-        scopes: &[String],
-        raw_token: Option<&str>,
+        claims: &JwtPrincipalClaims,
     ) -> Result<ResolvedUser, McpDbError>;
 
     /// Check whether a tutorial slug exists, is not `INACTIVE`, and is visible to the caller
@@ -310,12 +321,29 @@ pub fn memory_category_order(category: &str) -> usize {
         .unwrap_or(99)
 }
 
-/// Returns `true` when `scopes` includes `Tutorial.PreRelease` (bare or XSUAA-prefixed).
+/// Returns `true` when `scopes` includes bare `Tutorial.PreRelease` (PAT scope).
 #[must_use]
 pub fn has_prerelease_scope(scopes: &[String]) -> bool {
-    scopes
-        .iter()
-        .any(|s| s == "Tutorial.PreRelease" || s.ends_with(".Tutorial.PreRelease"))
+    scopes.iter().any(|s| s == "Tutorial.PreRelease")
+}
+
+/// Returns `true` when `scopes` grants `Tutorial.PreRelease` for this caller:
+/// - PAT callers (`is_pat == true`): exact `"Tutorial.PreRelease"`
+/// - JWT callers (`is_pat == false`): exact `<xsappname>.Tutorial.PreRelease` (never foreign apps).
+#[must_use]
+pub fn has_local_prerelease_scope(
+    scopes: &[String],
+    xsappname: Option<&str>,
+    is_pat: bool,
+) -> bool {
+    if is_pat {
+        return has_prerelease_scope(scopes);
+    }
+    let Some(app) = xsappname.filter(|a| !a.is_empty()) else {
+        return false;
+    };
+    let expected = format!("{app}.Tutorial.PreRelease");
+    scopes.iter().any(|s| s == &expected)
 }
 
 /// Returns `true` when `s` matches a hyphenated UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
@@ -343,11 +371,73 @@ pub fn is_scim_uuid(s: &str) -> bool {
     true
 }
 
-/// Returns `true` when `s` is a canonical SAP ID (non-empty, not a SCIM UUID, not an email).
+/// Returns `true` iff `s` matches the canonical SAP ID regex `^[CIDPS][0-9]{5,12}$`
+/// (`SAP_ID` in `packages/core/provider-principal.js`).
 #[must_use]
 pub fn is_canonical_sap_id(s: &str) -> bool {
-    let trimmed = s.trim();
-    !trimmed.is_empty() && !is_scim_uuid(trimmed) && !trimmed.contains('@')
+    let bytes = s.as_bytes();
+    if !(6..=13).contains(&bytes.len()) {
+        return false;
+    }
+    matches!(bytes[0], b'C' | b'I' | b'D' | b'P' | b'S')
+        && bytes[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// Port of `isSapDefaultPrincipal` (`packages/core/provider-principal.js`):
+/// returns `true` iff the token was issued by XSUAA with signed `origin == "sap.default"`
+/// AND its raw `user_uuid` (never `user_name` / `preferred_username`) matches `^[CIDPS][0-9]{5,12}$`.
+#[must_use]
+pub fn is_sap_default_principal(claims: &JwtPrincipalClaims) -> bool {
+    claims.kind == JwtTokenKind::Xsuaa
+        && claims.origin.as_deref() == Some("sap.default")
+        && claims.user_uuid.as_deref().is_some_and(is_canonical_sap_id)
+}
+
+/// Return the canonical `Users.sapId` eligible for Tier-2 lookup (`#3306`), or `None` when
+/// the caller is not a verified XSUAA `sap.default` principal.
+#[must_use]
+pub fn tier2_sap_id_for_principal(claims: &JwtPrincipalClaims) -> Option<&str> {
+    if is_sap_default_principal(claims) {
+        claims.user_uuid.as_deref()
+    } else {
+        None
+    }
+}
+
+/// Enforce `enforceSapDefaultPrivilegedRoles` (`packages/core/provider-principal.js`) on JWT scopes:
+/// strips all [`PRIVILEGED_PRINCIPAL_ROLES`] when the caller is not an XSUAA `sap.default` principal.
+#[must_use]
+pub fn sanitize_jwt_scopes(claims: &JwtPrincipalClaims) -> Vec<String> {
+    if is_sap_default_principal(claims) {
+        return claims.scopes.clone();
+    }
+    claims
+        .scopes
+        .iter()
+        .filter(|scope| !is_privileged_role_scope(scope, claims.xsappname.as_deref()))
+        .cloned()
+        .collect()
+}
+
+fn is_privileged_role_scope(scope: &str, xsappname: Option<&str>) -> bool {
+    for role in PRIVILEGED_PRINCIPAL_ROLES {
+        if scope == role {
+            return true;
+        }
+        if let Some(app) = xsappname.filter(|a| !a.is_empty())
+            && let Some(local) = scope.strip_prefix(app).and_then(|r| r.strip_prefix('.'))
+            && local == role
+        {
+            return true;
+        }
+        if scope
+            .strip_suffix(role)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Convert a tag's `titlePath` into the canonical IMS markdown key (`mdFormat`).

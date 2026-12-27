@@ -166,9 +166,7 @@ impl PreviewRenderer for NativePreviewRenderer {
         if let Some(ref vr) = input.rules_vr
             && !vr.trim().is_empty()
         {
-            let safe_vr = vr.replace("</script>", "<\\/script>");
-            let script_tag =
-                format!(r#"<script id="rules-vr-source" type="text/plain">{safe_vr}</script>"#);
+            let script_tag = tutorials_renderer::render_rules_vr_script_tag(vr);
             if let Some(pos) = html.rfind("</body>") {
                 html.insert_str(pos, &script_tag);
             } else {

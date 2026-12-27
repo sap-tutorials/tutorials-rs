@@ -10,6 +10,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use handlers::AppState;
 use sap_btp_observability::correlation_id_middleware;
+use std::sync::Arc;
+use tutorials_webhook::DeliveryReplayCache;
 
 /// Build the full Axum router for `tutorials-publisher-rs`.
 pub fn build_router(state: AppState) -> Router {
@@ -18,8 +20,8 @@ pub fn build_router(state: AppState) -> Router {
     let preview_route =
         post(handlers::preview_render_handler).layer(DefaultBodyLimit::max(50 * 1024 * 1024));
 
-    Router::new()
-        .route("/health/ready", get(handlers::health_ready))
+    // Enforce bearer authentication BEFORE buffering 50–100 MiB request bodies (MED-14).
+    let bearer_protected = Router::new()
         .route("/content/publish/begin", post(handlers::begin_handler))
         .route("/content/publish/append", append_route)
         .route(
@@ -40,11 +42,26 @@ pub fn build_router(state: AppState) -> Router {
             "/content/images/backfill",
             post(handlers::backfill_images_handler),
         )
+        .route("/content/preview/render", preview_route)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            handlers::require_bearer_auth_middleware,
+        ));
+
+    let webhook_protected = Router::new()
         .route(
             "/content/webhook/tutorial-updated",
             post(handlers::webhook_tutorial_updated_handler),
         )
-        .route("/content/preview/render", preview_route)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            handlers::require_webhook_preauth_middleware,
+        ));
+
+    Router::new()
+        .route("/health/ready", get(handlers::health_ready))
+        .merge(bearer_protected)
+        .merge(webhook_protected)
         .route(
             "/content/feeds/sitemap.xml",
             get(handlers::feed_sitemap_xml_handler),
@@ -57,6 +74,7 @@ pub fn build_router(state: AppState) -> Router {
             "/content/feeds/llms-full.txt",
             get(handlers::feed_llms_full_txt_handler),
         )
+        .layer(axum::Extension(Arc::new(DeliveryReplayCache::default())))
         .layer(axum::middleware::from_fn(correlation_id_middleware))
         .with_state(state)
 }

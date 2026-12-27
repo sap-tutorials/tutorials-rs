@@ -374,9 +374,7 @@ fn finalize_preview_html(mut html: String, rules_vr: Option<&str>) -> String {
     if let Some(vr) = rules_vr
         && !vr.trim().is_empty()
     {
-        let safe_vr = vr.replace("</script>", "<\\/script>");
-        let script_tag =
-            format!(r#"<script id="rules-vr-source" type="text/plain">{safe_vr}</script>"#);
+        let script_tag = tutorials_renderer::render_rules_vr_script_tag(vr);
         if let Some(pos) = html.rfind("</body>") {
             html.insert_str(pos, &script_tag);
         } else {
@@ -982,5 +980,40 @@ mod tests {
             norm_files["files"],
             json!(["srv/cat-service.cds", "db/schema.cds"])
         );
+    }
+
+    #[test]
+    fn preview_rules_vr_script_escapes_mixed_case_script_breakouts_and_roundtrips_json() {
+        let md = "---\ntitle: Sec\nparser: v2\n---\n\n### Step 1\n\nBody.\n[VALIDATE_1]\n";
+        let malicious_vr = concat!(
+            "[VALIDATE_1]\n###Rule\nsingle-choice\n###Question\n",
+            "Breakout? </ScRiPt><script>window.__pwned=1;</script> </SCRIPT > <!-- <script>\n",
+            "###Match\n[x] Yes\n[ ] No\n[VALIDATE_1]\n"
+        );
+        let preview: Value = serde_json::from_str(&render_preview_html_json(
+            &json!({
+                "slug": "sec-test",
+                "markdown": md,
+                "rulesVr": malicious_vr
+            })
+            .to_string(),
+        ))
+        .unwrap();
+        let html = preview["html"].as_str().unwrap();
+
+        assert!(!html.contains("</ScRiPt>"));
+        assert!(!html.contains("</SCRIPT >"));
+        assert!(!html.contains("<script>window.__pwned=1;</script>"));
+
+        let open_marker = r#"<script id="rules-vr-source" type="application/json">"#;
+        let start = html.find(open_marker).expect("rules-vr-source tag") + open_marker.len();
+        let end = html[start..].find("</script>").expect("closing tag") + start;
+        let payload = &html[start..end];
+        assert!(
+            !payload.contains('<') && !payload.contains('>'),
+            "JSON script payload must not contain raw angle brackets: {payload}"
+        );
+        let decoded: String = serde_json::from_str(payload).unwrap();
+        assert_eq!(decoded, malicious_vr);
     }
 }

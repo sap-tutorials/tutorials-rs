@@ -21,6 +21,7 @@ pub use seo_feeds::{
 };
 pub use tutorial_page::{
     RelatedTutorialCard, RenderedTutorial, RenderedTutorialDoc, TutorialRenderOptions,
-    render_standalone_preview_html, render_tutorial_body, render_tutorial_full_doc,
+    render_rules_vr_script_tag, render_standalone_preview_html, render_tutorial_body,
+    render_tutorial_full_doc, safe_script_json,
 };
 pub use u1_assets::TutorialAssetManifest;

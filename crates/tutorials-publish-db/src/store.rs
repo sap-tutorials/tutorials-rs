@@ -3,7 +3,8 @@
 use crate::error::PublishDbError;
 use crate::models::{
     AppendBatchInput, AppendBatchOutput, BeginSessionInput, BeginSessionOutput, CommitSessionInput,
-    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput, SeoFeedRows,
+    CommitSessionOutput, PriorManifestTokens, PublishConfig, PublishMonitorRunInput,
+    RepoCatalogEntry, SeoFeedRows,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -104,6 +105,14 @@ pub trait PublishStore: Send + Sync {
         _input: PublishMonitorRunInput,
     ) -> Result<String, PublishDbError> {
         Ok(String::new())
+    }
+
+    /// Load existing `RepoCatalog` ownership rows keyed by lowercase slug.
+    async fn load_repo_catalog_entries(
+        &self,
+        _slugs: &[String],
+    ) -> Result<HashMap<String, RepoCatalogEntry>, PublishDbError> {
+        Ok(HashMap::new())
     }
 
     /// Verify underlying storage connectivity.

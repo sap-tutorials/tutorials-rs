@@ -3,12 +3,12 @@
 use axum::Json;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sap_btp_xssec::{AuthenticatedPrincipal, JwtValidator, extract_bearer_token};
+use sap_btp_xssec::{AuthProvider, AuthenticatedPrincipal, JwtValidator, extract_bearer_token};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use tutorials_mcp_db::{McpStore, ResolvedUser};
+use tutorials_mcp_db::{JwtPrincipalClaims, JwtTokenKind, McpStore, ResolvedUser};
 
 /// Async JWT verification abstraction (production uses [`XssecJwtBackend`]; tests inject stubs).
 pub trait JwtAuthBackend: Send + Sync {
@@ -71,19 +71,27 @@ pub async fn authenticate_jwt(
         .await
         .map_err(|_| www_auth_401("invalid_token", "JWT validation failed"))?;
 
-    let sap_id_hint = principal
-        .user_uuid
-        .as_deref()
-        .or(principal.user_name.as_deref());
+    let (kind, origin) = match principal.provider {
+        AuthProvider::Xsuaa => (JwtTokenKind::Xsuaa, principal.origin),
+        // An IAS claim named `origin` can never establish `sap.default` provenance
+        // (`packages/core/provider-principal.js#verifiedPrincipalFromUser`).
+        AuthProvider::Ias => (JwtTokenKind::Ias, Some("ias".to_owned())),
+    };
+    let claims = JwtPrincipalClaims {
+        kind,
+        issuer: principal.issuer,
+        subject: principal.subject,
+        origin,
+        user_uuid: principal.user_uuid,
+        user_name: principal.user_name,
+        email: principal.email,
+        scopes: principal.scopes,
+        xsappname: principal.xsappname,
+        raw_token: Some(raw_token.to_owned()),
+    };
+
     store
-        .resolve_jwt_user(
-            &principal.issuer,
-            &principal.subject,
-            principal.email.as_deref(),
-            sap_id_hint,
-            &principal.scopes,
-            Some(raw_token),
-        )
+        .resolve_jwt_user(&claims)
         .await
         .map_err(|_| www_auth_401("invalid_token", "Unable to resolve developer user"))
 }

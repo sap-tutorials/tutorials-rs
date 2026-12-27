@@ -9,6 +9,38 @@ use std::fmt;
 // Auth / Identity models
 // ---------------------------------------------------------------------------
 
+/// Token provider provenance for an SDK-verified JWT.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JwtTokenKind {
+    #[default]
+    Xsuaa,
+    Ias,
+}
+
+/// Validated JWT claims and provenance passed into [`crate::McpStore::resolve_jwt_user`].
+///
+/// Mirrors `packages/core/provider-principal.js` & `packages/core/resolve-db-user.js`:
+/// keeps `kind`, signed `origin`, and raw `user_uuid` strictly distinct from
+/// `user_name` / `preferred_username` so Tier-2 `Users.sapId` resolution only runs
+/// for verified XSUAA `sap.default` principals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JwtPrincipalClaims {
+    pub kind: JwtTokenKind,
+    pub issuer: String,
+    pub subject: String,
+    pub origin: Option<String>,
+    /// Raw signed `user_uuid` claim (never `user_name` or `preferred_username`).
+    pub user_uuid: Option<String>,
+    /// Username (`user_name` / `preferred_username`), retained for diagnostics only.
+    pub user_name: Option<String>,
+    pub email: Option<String>,
+    pub scopes: Vec<String>,
+    pub xsappname: Option<String>,
+    pub raw_token: Option<String>,
+}
+
 /// Authenticated developer identity resolved from either a PAT or an XSUAA/IAS JWT.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +50,8 @@ pub struct ResolvedUser {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub xsappname: Option<String>,
     pub is_pat: bool,
     pub has_pat_write: bool,
     pub has_prerelease: bool,
@@ -25,12 +59,20 @@ pub struct ResolvedUser {
 }
 
 impl ResolvedUser {
-    /// Returns `true` when this user carries an `Admin` scope/role.
+    /// Returns `true` when this user holds the verified local `Admin` role:
+    /// - For PAT callers (`is_pat == true`): `"Admin"` granted via an active `AdminGrants` row.
+    /// - For JWT callers (`is_pat == false`): exact `<xsappname>.Admin` (never arbitrary
+    ///   `.Admin` suffixes such as `KnowledgeGraph.Admin` or foreign `<other-app>.Admin`).
     #[must_use]
     pub fn is_admin(&self) -> bool {
-        self.scopes
-            .iter()
-            .any(|s| s == "Admin" || s.ends_with(".Admin"))
+        if self.is_pat {
+            return self.scopes.iter().any(|s| s == "Admin");
+        }
+        let Some(app) = self.xsappname.as_deref().filter(|a| !a.is_empty()) else {
+            return false;
+        };
+        let expected = format!("{app}.Admin");
+        self.scopes.iter().any(|s| s == &expected)
     }
 }
 
