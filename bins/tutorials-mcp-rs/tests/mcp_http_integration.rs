@@ -511,3 +511,114 @@ async fn public_search_variant_slicing_graph_resources_prompts_sse_and_ssrf_guar
             .contains("not allowlisted")
     );
 }
+
+#[tokio::test]
+async fn mcp_auth_enforces_sap_default_tier2_gate_and_local_admin_scope() {
+    sap_btp_env::ensure_rustls_ring_provider();
+    let store = Arc::new(InMemoryMcpStore::new());
+    // Unlinked SAP user (no UserIdentities row) -> Tier 2 only!
+    store.add_user(SeedUser {
+        id: "u-victim".into(),
+        sap_id: Some("I809764".into()),
+        email: Some("victim@sap.com".into()),
+        display_name: Some("Victim User".into()),
+        ..Default::default()
+    });
+
+    // 1. IAS token with spoofed `origin="sap.default"` and `user_name="I809764"` MUST return 401!
+    let spoofed_ias = AuthenticatedPrincipal {
+        provider: AuthProvider::Ias,
+        subject: "unlinked-ias-sub".into(),
+        user_uuid: None,
+        user_name: Some("I809764".into()),
+        email: Some("attacker@example.com".into()),
+        given_name: None,
+        family_name: None,
+        origin: Some("sap.default".into()),
+        zone_uuid: Some("tenant-1".into()),
+        client_id: Some("client-1".into()),
+        issuer: "https://ias.example.com".into(),
+        scopes: vec!["openid".into()],
+        xsappname: Some("tutorials!t1".into()),
+    };
+    let router_ias = build_router(McpAppState {
+        store: store.clone(),
+        forwarder: Arc::new(HttpWriteForwarder::new("http://127.0.0.1:1", None).unwrap()),
+        jwt_backend: Some(Arc::new(StaticJwtBackend {
+            valid_token: "ias-tok".into(),
+            principal: spoofed_ias,
+        })),
+        slice_cache: StepSliceCache::default(),
+        http_client: reqwest::Client::new(),
+        mcp_auth_enabled: true,
+        mcp_resources_enabled: true,
+        mcp_prompts_enabled: true,
+        kg_step_slicer_enabled: true,
+        prompt_optimizer_enabled: true,
+        namespace: "com.sap.developers.ims".into(),
+    });
+    let (s_ias, _, _) = post_rpc(
+        &router_ias,
+        "/mcp-auth/api",
+        Some("Bearer ias-tok"),
+        None,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(s_ias, StatusCode::UNAUTHORIZED);
+
+    // 2. XSUAA `sap.default` with `user_uuid="I809764"` resolves, while `KnowledgeGraph.Admin` is NOT admin!
+    store.add_tutorial(SeedTutorial {
+        id: "t-other".into(),
+        legacy_id: 2001,
+        slug: "other-author-tut".into(),
+        title: "Other Author Tutorial".into(),
+        author_id: Some("u-someone-else".into()),
+        ..Default::default()
+    });
+    let xsuaa_kg_admin = AuthenticatedPrincipal {
+        provider: AuthProvider::Xsuaa,
+        subject: "unlinked-xsuaa-sub".into(),
+        user_uuid: Some("I809764".into()),
+        user_name: Some("victim@sap.com".into()),
+        email: Some("victim@sap.com".into()),
+        given_name: None,
+        family_name: None,
+        origin: Some("sap.default".into()),
+        zone_uuid: Some("zone-1".into()),
+        client_id: Some("sb-tutorials!t1".into()),
+        issuer: "https://uaa.example.com/oauth/token".into(),
+        scopes: vec!["tutorials!t1.KnowledgeGraph.Admin".into()],
+        xsappname: Some("tutorials!t1".into()),
+    };
+    let router_xsuaa = build_router(McpAppState {
+        store,
+        forwarder: Arc::new(HttpWriteForwarder::new("http://127.0.0.1:1", None).unwrap()),
+        jwt_backend: Some(Arc::new(StaticJwtBackend {
+            valid_token: "xsuaa-tok".into(),
+            principal: xsuaa_kg_admin,
+        })),
+        slice_cache: StepSliceCache::default(),
+        http_client: reqwest::Client::new(),
+        mcp_auth_enabled: true,
+        mcp_resources_enabled: true,
+        mcp_prompts_enabled: true,
+        kg_step_slicer_enabled: true,
+        prompt_optimizer_enabled: true,
+        namespace: "com.sap.developers.ims".into(),
+    });
+    let (s_fb, _, raw_fb) = post_rpc(
+        &router_xsuaa,
+        "/mcp-auth/api",
+        Some("Bearer xsuaa-tok"),
+        None,
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "get_my_tutorial_feedback", "arguments": { "slug": "other-author-tut" } }
+        }),
+    )
+    .await;
+    assert_eq!(s_fb, StatusCode::OK);
+    let v_fb: Value = serde_json::from_str(&raw_fb).unwrap();
+    assert_eq!(v_fb["result"]["isError"], true);
+}

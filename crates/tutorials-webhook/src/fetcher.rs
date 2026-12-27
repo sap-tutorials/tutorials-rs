@@ -27,7 +27,49 @@ pub const FETCHER_USER_AGENT: &str = "tutorials-publisher-rs";
 /// Default per-request HTTP timeout.
 pub const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Required GitHub organization owner for all tutorial source repositories.
+pub const ALLOWED_GITHUB_OWNER: &str = "sap-tutorials";
+
 const CONTRIBUTION_SUFFIX: &str = "-Contribution";
+const CONTRIBUTION_SUFFIX_LOWER: &str = "-contribution";
+
+/// Returns `true` when `repo` (either `owner/repo` or bare `repo`) ends with `-Contribution`
+/// (matched case-insensitively).
+#[must_use]
+pub fn is_contribution_repo(repo: &str) -> bool {
+    repo.trim()
+        .to_ascii_lowercase()
+        .ends_with(CONTRIBUTION_SUFFIX_LOWER)
+}
+
+/// Strip a trailing `-Contribution` suffix (case-insensitive) from `repo_name` if present.
+#[must_use]
+pub fn strip_contribution_suffix(repo_name: &str) -> &str {
+    let trimmed = repo_name.trim();
+    if is_contribution_repo(trimmed) {
+        &trimmed[..trimmed.len() - CONTRIBUTION_SUFFIX_LOWER.len()]
+    } else {
+        trimmed
+    }
+}
+
+/// Returns `true` when `repo_full_name` is a syntactically valid `owner/repo` owned by
+/// [`ALLOWED_GITHUB_OWNER`] (`sap-tutorials`, case-insensitive).
+#[must_use]
+pub fn is_allowed_github_owner(repo_full_name: &str) -> bool {
+    let repo = repo_full_name.trim();
+    is_valid_repo_full_name(repo)
+        && repo
+            .split_once('/')
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(ALLOWED_GITHUB_OWNER))
+}
+
+/// Returns `true` when `branch` is an allowed repository default branch (`main` or `master`)
+/// for public `prod` publishes.
+#[must_use]
+pub fn is_allowed_prod_branch(branch: &str) -> bool {
+    matches!(branch.trim(), "main" | "master")
+}
 
 /// Tutorial source files fetched from GitHub for a single slug.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +179,7 @@ impl GitHubSourceFetcher {
         let branch = branch.trim();
         let slug = slug.trim();
 
-        if !is_valid_repo_full_name(repo) {
+        if !is_allowed_github_owner(repo) {
             return Err(WebhookError::InvalidRepository(repo.to_string()));
         }
         if !is_valid_branch_name(branch) {
@@ -258,7 +300,7 @@ impl GitHubSourceFetcher {
         single_repo_rules: bool,
         bearer: Option<&str>,
     ) -> Result<Option<String>, WebhookError> {
-        let already_contribution = repo.ends_with(CONTRIBUTION_SUFFIX);
+        let already_contribution = is_contribution_repo(repo);
         let contrib_repo = if already_contribution {
             repo.to_string()
         } else {
@@ -729,5 +771,63 @@ mod tests {
             &batch[1],
             Err((slug, WebhookError::HttpStatus { status: 502, .. })) if slug == "err-vr"
         ));
+    }
+
+    #[tokio::test]
+    async fn enforces_sap_tutorials_owner_case_insensitive_contribution_and_replay_cache() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let fetcher = GitHubSourceFetcher::with_raw_base_url(
+            static_token_provider("ghp_must_never_leak"),
+            server.uri(),
+        )
+        .expect("build fetcher");
+
+        // Foreign GitHub org MUST be rejected before any HTTP request (never leaks server token!)
+        for foreign in [
+            "evil/Tutorials",
+            "attacker-org/btp-foundation",
+            "sap-tutorials-evil/x",
+        ] {
+            assert!(!is_allowed_github_owner(foreign));
+            let err = fetcher
+                .fetch_tutorial_source(foreign, "main", "cap-intro", true)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, WebhookError::InvalidRepository(_)));
+        }
+
+        assert!(is_allowed_github_owner("sap-tutorials/Tutorials"));
+        assert!(is_allowed_github_owner("SAP-Tutorials/btp-foundation"));
+
+        // Case-insensitive -Contribution detection + stripping
+        assert!(is_contribution_repo("sap-tutorials/Tutorials-Contribution"));
+        assert!(is_contribution_repo("sap-tutorials/Tutorials-CONTRIBUTION"));
+        assert!(is_contribution_repo("sap-tutorials/abap-contribution"));
+        assert!(!is_contribution_repo("sap-tutorials/Tutorials"));
+        assert_eq!(
+            strip_contribution_suffix("Tutorials-CONTRIBUTION"),
+            "Tutorials"
+        );
+
+        // Default branch check for prod
+        assert!(is_allowed_prod_branch("main"));
+        assert!(is_allowed_prod_branch("master"));
+        assert!(!is_allowed_prod_branch("feature/evil"));
+
+        // Bounded DeliveryReplayCache
+        let cache = crate::DeliveryReplayCache::new(2, Duration::from_secs(60));
+        assert!(cache.check_and_record("delivery:d1"));
+        assert!(!cache.check_and_record("delivery:D1"));
+        assert!(cache.check_and_record("delivery:d2"));
+        assert!(!cache.check_and_record("delivery:d2"));
+        // Inserting d3 evicts oldest d1 when capacity == 2
+        assert!(cache.check_and_record("delivery:d3"));
+        assert!(cache.check_and_record("delivery:d1"));
     }
 }

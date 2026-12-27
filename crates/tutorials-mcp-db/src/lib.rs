@@ -20,21 +20,23 @@ pub use memory::{
 };
 pub use models::{
     ChannelHit, CommunityEventHit, CompleteStepForward, CompletedStepsResult, ConceptResource,
-    DeveloperMemoryItem, ForwardActor, KgArmEntry, KgCommunityMember, KgCommunityResult,
-    KgConceptSearchHit, KgLearningPathResult, KgLearningPathStep, KgNeighborhoodResult,
-    KgSearchConceptsResult, KgTutorialSearchHit, ManageMemoryForward, MissionDetail,
-    MissionListItem, MissionTutorialEntry, MyEventItem, MyMemoriesResult, MyMissionItem,
-    MyTutorialItem, OptimizePromptForward, OwnedTutorialItem, PatValidationResult, RecentVideoItem,
-    RecommendedItem, ResetProgressForward, ResolvedUser, ResourceListEntry, ResourceStepEntry,
-    SapTermHit, SearchTutorialHit, SharedConceptItem, SlugAvailability, TaxonomyTagItem,
-    TechEdSessionHit, TutorialContentBlob, TutorialFeedbackItem, TutorialResource,
-    TutorialStepSummary, TutorialSummary,
+    DeveloperMemoryItem, ForwardActor, JwtPrincipalClaims, JwtTokenKind, KgArmEntry,
+    KgCommunityMember, KgCommunityResult, KgConceptSearchHit, KgLearningPathResult,
+    KgLearningPathStep, KgNeighborhoodResult, KgSearchConceptsResult, KgTutorialSearchHit,
+    ManageMemoryForward, MissionDetail, MissionListItem, MissionTutorialEntry, MyEventItem,
+    MyMemoriesResult, MyMissionItem, MyTutorialItem, OptimizePromptForward, OwnedTutorialItem,
+    PatValidationResult, RecentVideoItem, RecommendedItem, ResetProgressForward, ResolvedUser,
+    ResourceListEntry, ResourceStepEntry, SapTermHit, SearchTutorialHit, SharedConceptItem,
+    SlugAvailability, TaxonomyTagItem, TechEdSessionHit, TutorialContentBlob, TutorialFeedbackItem,
+    TutorialResource, TutorialStepSummary, TutorialSummary,
 };
 pub use store::{
-    ForYouCandidateRow, LearningPathGraph, MEMORY_CATEGORIES, McpStore, PersonaProfile,
-    RESOURCE_LIST_CAP, RequiresEdge, compute_learning_path, compute_review_freshness,
-    has_prerelease_scope, is_canonical_sap_id, is_scim_uuid, memory_category_order,
-    parse_json_string_array, parse_timestamp_utc, rank_for_you_candidates, title_path_to_md_format,
+    ForYouCandidateRow, LearningPathGraph, MEMORY_CATEGORIES, McpStore, PRIVILEGED_PRINCIPAL_ROLES,
+    PersonaProfile, RESOURCE_LIST_CAP, RequiresEdge, compute_learning_path,
+    compute_review_freshness, has_local_prerelease_scope, has_prerelease_scope,
+    is_canonical_sap_id, is_sap_default_principal, is_scim_uuid, memory_category_order,
+    parse_json_string_array, parse_timestamp_utc, rank_for_you_candidates, sanitize_jwt_scopes,
+    tier2_sap_id_for_principal, title_path_to_md_format,
 };
 
 #[cfg(test)]
@@ -237,14 +239,18 @@ mod tests {
 
         // Tier 1: (iss, sub) resolves social user even with sap_id = None
         let social = store
-            .resolve_jwt_user(
-                "https://github.com",
-                "1234567",
-                Some("ghuser@example.com"),
-                None,
-                &["tutorials!t1.Tutorial.PreRelease".into()],
-                Some("raw-jwt-1"),
-            )
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Ias,
+                issuer: "https://github.com".into(),
+                subject: "1234567".into(),
+                origin: Some("ias".into()),
+                user_uuid: None,
+                user_name: Some("ghuser".into()),
+                email: Some("ghuser@example.com".into()),
+                scopes: vec!["tutorials!t1.Tutorial.PreRelease".into()],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: Some("raw-jwt-1".into()),
+            })
             .await
             .unwrap();
         assert_eq!(social.db_user_id, "u-social");
@@ -252,46 +258,231 @@ mod tests {
         assert!(social.has_prerelease);
         assert_eq!(social.raw_actor_token.as_deref(), Some("raw-jwt-1"));
 
-        // Tier 2: canonical sapId resolves SAP user
+        // HIGH-05 four-case `sap.default` Tier-2 matrix (#3306 parity):
+        // (a) XSUAA with non-`sap.default` origin (`sap.ids`) + `user_name = I809764` -> Unauthorized
+        let case_a = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://auth.example.com".into(),
+                subject: "unlinked-ids-sub".into(),
+                origin: Some("sap.ids".into()),
+                user_uuid: None,
+                user_name: Some("I809764".into()),
+                email: Some("thomas@sap.com".into()),
+                scopes: vec![],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
+            .await;
+        assert!(matches!(case_a, Err(McpDbError::Unauthorized(_))));
+
+        // (b) IAS token with `preferred_username = I809764` (even if origin claims `sap.default`) -> Unauthorized
+        let case_b = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Ias,
+                issuer: "https://ias.example.com".into(),
+                subject: "unlinked-ias-sub".into(),
+                origin: Some("sap.default".into()),
+                user_uuid: Some("I809764".into()),
+                user_name: Some("I809764".into()),
+                email: Some("thomas@sap.com".into()),
+                scopes: vec![],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
+            .await;
+        assert!(matches!(case_b, Err(McpDbError::Unauthorized(_))));
+
+        // (c) XSUAA + `origin == "sap.default"` + `user_uuid == "I809764"` -> resolves!
         let sap = store
-            .resolve_jwt_user(
-                "https://auth.example.com",
-                "unlinked-sub",
-                Some("thomas@sap.com"),
-                Some("I809764"),
-                &[],
-                None,
-            )
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://auth.example.com".into(),
+                subject: "unlinked-sub".into(),
+                origin: Some("sap.default".into()),
+                user_uuid: Some("I809764".into()),
+                user_name: Some("thomas@sap.com".into()),
+                email: Some("thomas@sap.com".into()),
+                scopes: vec![],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
             .await
             .unwrap();
         assert_eq!(sap.db_user_id, "u-sap");
         assert!(!sap.has_prerelease);
 
-        // Security invariant (#3306): matching email alone NEVER auto-links!
-        let email_only = store
-            .resolve_jwt_user(
-                "https://untrusted.idp",
-                "attacker-sub",
-                Some("thomas@sap.com"),
-                Some("thomas@sap.com"), // email-shaped hint rejected
-                &[],
-                None,
-            )
+        // (d) XSUAA + `origin == "sap.default"` + `user_uuid = None`, `user_name = "I809764"` -> Unauthorized!
+        let case_d = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://auth.example.com".into(),
+                subject: "unlinked-no-uuid".into(),
+                origin: Some("sap.default".into()),
+                user_uuid: None,
+                user_name: Some("I809764".into()),
+                email: Some("thomas@sap.com".into()),
+                scopes: vec![],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
             .await;
-        assert!(matches!(email_only, Err(McpDbError::Unauthorized(_))));
+        assert!(matches!(case_d, Err(McpDbError::Unauthorized(_))));
 
-        // SCIM UUID in sap_id_hint is NOT treated as a canonical sapId
-        let scim_uuid = store
-            .resolve_jwt_user(
-                "https://ias.example.com",
-                "other-sub",
-                Some("thomas@sap.com"),
-                Some("fbf099e2-f1b5-4cda-b590-866fed970a2a"),
-                &[],
-                None,
-            )
-            .await;
-        assert!(matches!(scim_uuid, Err(McpDbError::Unauthorized(_))));
+        // Security invariant (#3306): matching email or SCIM UUID NEVER resolves Tier 2!
+        for bad_uuid in [
+            "thomas@sap.com",
+            "fbf099e2-f1b5-4cda-b590-866fed970a2a",
+            "i809764",
+        ] {
+            let rejected = store
+                .resolve_jwt_user(&JwtPrincipalClaims {
+                    kind: JwtTokenKind::Xsuaa,
+                    issuer: "https://auth.example.com".into(),
+                    subject: "attacker-sub".into(),
+                    origin: Some("sap.default".into()),
+                    user_uuid: Some(bad_uuid.into()),
+                    user_name: None,
+                    email: Some("thomas@sap.com".into()),
+                    scopes: vec![],
+                    xsappname: Some("tutorials!t1".into()),
+                    raw_token: None,
+                })
+                .await;
+            assert!(
+                matches!(rejected, Err(McpDbError::Unauthorized(_))),
+                "expected Tier-2 rejection for non-canonical user_uuid {bad_uuid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn trs_02_exact_local_admin_scope_and_non_sap_default_role_stripping() {
+        let store = InMemoryMcpStore::new();
+        store.add_user(SeedUser {
+            id: "u-linked".into(),
+            sap_id: None,
+            email: Some("ext@example.com".into()),
+            ..Default::default()
+        });
+        store.add_identity(SeedIdentity {
+            user_id: "u-linked".into(),
+            issuer: "https://uaa.example.com".into(),
+            subject: "sub-linked".into(),
+        });
+        store.add_user(SeedUser {
+            id: "u-sap-admin".into(),
+            sap_id: Some("D123456".into()),
+            email: Some("admin@sap.com".into()),
+            ..Default::default()
+        });
+        store.add_tutorial(SeedTutorial {
+            id: "t-other".into(),
+            legacy_id: 77,
+            slug: "someone-elses-tutorial".into(),
+            title: "Other".into(),
+            author_id: Some("u-author".into()),
+            ..Default::default()
+        });
+        store.add_feedback(SeedFeedback {
+            id: "fb-secret".into(),
+            tutorial_slug: "someone-elses-tutorial".into(),
+            comment: Some("Private learner comment".into()),
+            ..Default::default()
+        });
+
+        // 1. `.Admin` suffix (`KnowledgeGraph.Admin`) and foreign `<other-app>.Admin` NEVER grant `is_admin()`
+        let kg_admin = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://uaa.example.com".into(),
+                subject: "sub-sap-admin".into(),
+                origin: Some("sap.default".into()),
+                user_uuid: Some("D123456".into()),
+                user_name: None,
+                email: Some("admin@sap.com".into()),
+                scopes: vec![
+                    "tutorials!t1.KnowledgeGraph.Admin".into(),
+                    "other-app!t9.Admin".into(),
+                ],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
+            .await
+            .unwrap();
+        assert!(!kg_admin.is_admin());
+        assert!(matches!(
+            store
+                .get_my_tutorial_feedback(&kg_admin, "someone-elses-tutorial", 10)
+                .await,
+            Err(McpDbError::Forbidden(_))
+        ));
+
+        // 2. Non-`sap.default` human token with exact `<xsappname>.Admin` has privileged roles STRIPPED!
+        let stripped = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://uaa.example.com".into(),
+                subject: "sub-linked".into(),
+                origin: Some("sap.ids".into()),
+                user_uuid: Some("fbf099e2-f1b5-4cda-b590-866fed970a2a".into()),
+                user_name: None,
+                email: Some("ext@example.com".into()),
+                scopes: vec![
+                    "tutorials!t1.Admin".into(),
+                    "tutorials!t1.Tutorial.Author".into(),
+                    "tutorials!t1.Tutorial.API".into(),
+                ],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
+            .await
+            .unwrap();
+        assert!(!stripped.is_admin());
+        assert!(!stripped.scopes.iter().any(|s| s.ends_with(".Admin")));
+        assert!(
+            !stripped
+                .scopes
+                .iter()
+                .any(|s| s.ends_with(".Tutorial.Author"))
+        );
+        assert!(
+            stripped
+                .scopes
+                .contains(&"tutorials!t1.Tutorial.API".to_owned())
+        );
+        assert!(matches!(
+            store
+                .get_my_tutorial_feedback(&stripped, "someone-elses-tutorial", 10)
+                .await,
+            Err(McpDbError::Forbidden(_))
+        ));
+
+        // 3. Verified XSUAA `sap.default` principal with exact `<xsappname>.Admin` IS admin!
+        let real_admin = store
+            .resolve_jwt_user(&JwtPrincipalClaims {
+                kind: JwtTokenKind::Xsuaa,
+                issuer: "https://uaa.example.com".into(),
+                subject: "sub-sap-admin".into(),
+                origin: Some("sap.default".into()),
+                user_uuid: Some("D123456".into()),
+                user_name: None,
+                email: Some("admin@sap.com".into()),
+                scopes: vec!["tutorials!t1.Admin".into()],
+                xsappname: Some("tutorials!t1".into()),
+                raw_token: None,
+            })
+            .await
+            .unwrap();
+        assert!(real_admin.is_admin());
+        assert_eq!(
+            store
+                .get_my_tutorial_feedback(&real_admin, "someone-elses-tutorial", 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -428,6 +619,7 @@ mod tests {
             email: Some("author@sap.com".into()),
             display_name: Some("Author One".into()),
             scopes: vec![],
+            xsappname: None,
             is_pat: false,
             has_pat_write: false,
             has_prerelease: false,

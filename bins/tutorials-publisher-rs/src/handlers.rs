@@ -3,11 +3,12 @@
 
 use crate::auth::{ApiKeyVerifier, AuthCheck};
 use crate::binary_batch::{BINARY_BATCH_CONTENT_TYPE, decode_binary_batch};
-use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::Compression;
@@ -35,13 +36,15 @@ use tutorials_publish_db::{
 use tutorials_renderer::{
     LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, RelatedTutorialCard, SitemapEntry,
     SitemapKind, TutorialAssetManifest, TutorialRenderOptions, generate_llms_full_txt,
-    generate_llms_txt, generate_sitemap_xml, render_standalone_preview_html,
-    render_tutorial_full_doc,
+    generate_llms_txt, generate_sitemap_xml, render_rules_vr_script_tag,
+    render_standalone_preview_html, render_tutorial_full_doc,
 };
 use tutorials_shell::{compute_phase_token, shell_hash};
 use tutorials_webhook::{
-    GitHubSourceFetcher, RebuildScope, parse_github_push_webhook, parse_repository_dispatch,
-    verify_github_signature_256,
+    ALLOWED_GITHUB_OWNER, DeliveryReplayCache, GITHUB_SIGNATURE_PREFIX, GitHubSourceFetcher,
+    RebuildScope, is_allowed_github_owner, is_allowed_prod_branch, is_contribution_repo,
+    is_valid_delivery_id, parse_github_push_webhook, parse_repository_dispatch,
+    strip_contribution_suffix, verify_github_signature_256,
 };
 
 /// Batch size when flushing server-rendered concept/topic/channel BLOBs into the open session.
@@ -84,6 +87,45 @@ async fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Respo
         )),
         AuthCheck::Unauthorized => Err(json_error(StatusCode::UNAUTHORIZED, "Unauthorized")),
     }
+}
+
+/// Pre-extraction bearer authentication middleware (MED-14).
+///
+/// Rejects unauthenticated requests on headers alone BEFORE `DefaultBodyLimit`, `Bytes`, or
+/// `Json` extractors ever poll or buffer 50–100 MiB request bodies.
+pub async fn require_bearer_auth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Err(resp) = require_auth(&state, req.headers()).await {
+        return resp;
+    }
+    next.run(req).await
+}
+
+/// Pre-extraction header gate for `/content/webhook/tutorial-updated` (MED-14).
+///
+/// Requires either a valid `Authorization: Bearer <CONTENT_API_KEY>` header OR (when
+/// `webhook_secret` is configured) a syntactically well-formed `X-Hub-Signature-256` header
+/// before buffering the webhook payload to verify HMAC.
+pub async fn require_webhook_preauth_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let has_plausible_hmac = state.webhook_secret.is_some()
+        && req
+            .headers()
+            .get("x-hub-signature-256")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().strip_prefix(GITHUB_SIGNATURE_PREFIX))
+            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    if !has_plausible_hmac && let Err(resp) = require_auth(&state, req.headers()).await {
+        return resp;
+    }
+    next.run(req).await
 }
 
 /// `GET /health/ready` — verifies HANA pool / store readiness.
@@ -828,6 +870,7 @@ pub async fn backfill_images_handler(
 /// opening or committing a HANA publish session.
 pub async fn webhook_tutorial_updated_handler(
     State(state): State<AppState>,
+    Extension(replay_cache): Extension<Arc<DeliveryReplayCache>>,
     Query(query_params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
@@ -856,8 +899,36 @@ pub async fn webhook_tutorial_updated_handler(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("repository_dispatch");
+    let is_push = gh_event.eq_ignore_ascii_case("push");
 
-    let event = if gh_event.eq_ignore_ascii_case("push") {
+    // HIGH-06: Bounded `X-GitHub-Delivery` + signed-payload replay defense.
+    let raw_delivery = headers
+        .get("x-github-delivery")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if is_push && raw_delivery.is_none() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Missing required X-GitHub-Delivery header on push webhook",
+        );
+    }
+    if let Some(delivery_id) = raw_delivery {
+        if !is_valid_delivery_id(delivery_id) {
+            return json_error(StatusCode::BAD_REQUEST, "Invalid X-GitHub-Delivery header");
+        }
+        if !replay_cache.check_and_record(&format!("delivery:{delivery_id}")) {
+            return json_error(StatusCode::CONFLICT, "Duplicate webhook delivery ID");
+        }
+    }
+    if hmac_ok
+        && let Some(sig) = sig_header
+        && !replay_cache.check_and_record(&format!("hmac:{}", sig.trim()))
+    {
+        return json_error(StatusCode::CONFLICT, "Replayed webhook signature");
+    }
+
+    let event = if is_push {
         parse_github_push_webhook(&body)
     } else {
         parse_repository_dispatch(&body)
@@ -866,6 +937,34 @@ pub async fn webhook_tutorial_updated_handler(
         Ok(e) => e,
         Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
     };
+
+    // HIGH-06: Enforce `sap-tutorials` owner allowlist, case-insensitive `-Contribution` block
+    // on public targets, and default branch (`main`/`master`) on `prod` publishes BEFORE any
+    // response or GitHub source fetch!
+    if !is_allowed_github_owner(&event.repository) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            format!(
+                "Repository '{}' is not owned by allowlisted organization '{ALLOWED_GITHUB_OWNER}'",
+                event.repository
+            ),
+        );
+    }
+    if event.environment != "qa" && is_contribution_repo(&event.repository) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Contribution repositories cannot publish to public targets",
+        );
+    }
+    if event.environment == "prod" && !is_allowed_prod_branch(&event.branch) {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            format!(
+                "Production publishes require default branch (main or master); got '{}'",
+                event.branch
+            ),
+        );
+    }
 
     let slugs = match event.scope {
         RebuildScope::Full => {
@@ -886,6 +985,28 @@ pub async fn webhook_tutorial_updated_handler(
         }
         RebuildScope::SlugTargeted(s) => s,
     };
+
+    // HIGH-06: Verify repository (and default branch on prod) matches `RepoCatalog` owner for
+    // every targeted/deleted slug when catalog records exist!
+    let mut catalog_check_slugs: Vec<String> = slugs.clone();
+    catalog_check_slugs.extend(event.deleted_slugs.iter().cloned());
+    let catalog_entries = match state
+        .store
+        .load_repo_catalog_entries(&catalog_check_slugs)
+        .await
+    {
+        Ok(entries) => entries,
+        Err(err) => return db_error_response(err),
+    };
+    if let Err(msg) = verify_slug_catalog_ownership(
+        &event.repository,
+        &event.branch,
+        &event.environment,
+        &catalog_check_slugs,
+        &catalog_entries,
+    ) {
+        return json_error(StatusCode::FORBIDDEN, msg);
+    }
 
     let token_provider = match GitHubTokenProvider::new(state.github_auth.clone()) {
         Ok(p) => Arc::new(p),
@@ -1441,9 +1562,7 @@ pub async fn preview_render_handler(
     if let Some(ref vr) = req.rules_vr
         && !vr.trim().is_empty()
     {
-        let safe_vr = vr.replace("</script>", "<\\/script>");
-        let script_tag =
-            format!(r#"<script id="rules-vr-source" type="text/plain">{safe_vr}</script>"#);
+        let script_tag = render_rules_vr_script_tag(vr);
         if let Some(pos) = html.rfind("</body>") {
             html.insert_str(pos, &script_tag);
         } else {
@@ -1465,6 +1584,63 @@ pub async fn preview_render_handler(
         resp.headers_mut().insert("x-render-ms", hv);
     }
     resp
+}
+
+fn verify_slug_catalog_ownership(
+    repository: &str,
+    branch: &str,
+    environment: &str,
+    slugs: &[String],
+    catalog: &HashMap<String, tutorials_publish_db::RepoCatalogEntry>,
+) -> Result<(), String> {
+    if catalog.is_empty() {
+        return Ok(());
+    }
+    let Some((ev_owner, ev_repo)) = repository.trim().split_once('/') else {
+        return Err(format!("Invalid repository '{repository}'"));
+    };
+    let cmp_ev_repo = if environment == "qa" {
+        strip_contribution_suffix(ev_repo)
+    } else {
+        ev_repo.trim()
+    };
+
+    for slug in slugs {
+        let key = slug.trim().to_ascii_lowercase();
+        let Some(cat) = catalog.get(&key) else {
+            continue;
+        };
+        let cat_owner = cat
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ALLOWED_GITHUB_OWNER);
+        let cat_repo = if let Some((_, bare)) = cat.repo.trim().split_once('/') {
+            bare
+        } else {
+            cat.repo.trim()
+        };
+        if !ev_owner.eq_ignore_ascii_case(cat_owner) || !cmp_ev_repo.eq_ignore_ascii_case(cat_repo)
+        {
+            return Err(format!(
+                "Repository '{repository}' is not authorized to update slug '{slug}' (owned by '{cat_owner}/{cat_repo}')"
+            ));
+        }
+        if environment == "prod"
+            && let Some(cat_branch) = cat
+                .branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && branch != cat_branch
+        {
+            return Err(format!(
+                "Branch '{branch}' does not match catalog default branch '{cat_branch}' for slug '{slug}'"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn seo_origin() -> String {

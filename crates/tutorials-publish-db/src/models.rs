@@ -365,3 +365,19 @@ pub struct SeoFeedRows {
     pub concepts: Vec<SeoSlugRow>,
     pub channels: Vec<SeoSlugRow>,
 }
+
+/// Repository ownership record from `RepoCatalog` used to authorize webhook slug updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCatalogEntry {
+    pub slug: String,
+    pub owner: Option<String>,
+    pub repo: String,
+    pub branch: Option<String>,
+}
+
+/// Returns `true` when `repo` ends with `-Contribution` (case-insensitive).
+#[must_use]
+pub fn is_contribution_repo(repo: &str) -> bool {
+    repo.trim().to_ascii_lowercase().ends_with("-contribution")
+}

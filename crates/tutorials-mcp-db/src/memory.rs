@@ -3,19 +3,19 @@
 use crate::error::McpDbError;
 use crate::models::{
     ChannelHit, CommunityEventHit, CompletedStepsResult, ConceptResource, DeveloperMemoryItem,
-    KgArmEntry, KgCommunityMember, KgCommunityResult, KgConceptSearchHit, KgLearningPathResult,
-    KgNeighborhoodResult, KgSearchConceptsResult, KgTutorialSearchHit, MissionDetail,
-    MissionListItem, MissionTutorialEntry, MyEventItem, MyMemoriesResult, MyMissionItem,
-    MyTutorialItem, OwnedTutorialItem, PatValidationResult, RecommendedItem, ResolvedUser,
-    ResourceListEntry, ResourceStepEntry, SapTermHit, SearchTutorialHit, SharedConceptItem,
-    SlugAvailability, TaxonomyTagItem, TechEdSessionHit, TutorialContentBlob, TutorialFeedbackItem,
-    TutorialResource, TutorialStepSummary, TutorialSummary,
+    JwtPrincipalClaims, KgArmEntry, KgCommunityMember, KgCommunityResult, KgConceptSearchHit,
+    KgLearningPathResult, KgNeighborhoodResult, KgSearchConceptsResult, KgTutorialSearchHit,
+    MissionDetail, MissionListItem, MissionTutorialEntry, MyEventItem, MyMemoriesResult,
+    MyMissionItem, MyTutorialItem, OwnedTutorialItem, PatValidationResult, RecommendedItem,
+    ResolvedUser, ResourceListEntry, ResourceStepEntry, SapTermHit, SearchTutorialHit,
+    SharedConceptItem, SlugAvailability, TaxonomyTagItem, TechEdSessionHit, TutorialContentBlob,
+    TutorialFeedbackItem, TutorialResource, TutorialStepSummary, TutorialSummary,
 };
 use crate::store::{
     ForYouCandidateRow, LearningPathGraph, McpStore, PersonaProfile, RESOURCE_LIST_CAP,
-    RequiresEdge, compute_learning_path, compute_review_freshness, has_prerelease_scope,
-    is_canonical_sap_id, memory_category_order, parse_timestamp_utc, rank_for_you_candidates,
-    title_path_to_md_format,
+    RequiresEdge, compute_learning_path, compute_review_freshness, has_local_prerelease_scope,
+    has_prerelease_scope, memory_category_order, parse_timestamp_utc, rank_for_you_candidates,
+    sanitize_jwt_scopes, tier2_sap_id_for_principal, title_path_to_md_format,
 };
 use async_trait::async_trait;
 use chrono::Utc;
@@ -856,9 +856,7 @@ impl McpStore for InMemoryMcpStore {
             }
         }
         for s in &pat.scopes {
-            if (s == "Tutorial.PreRelease" || s.ends_with(".Tutorial.PreRelease"))
-                && !roles.contains(s)
-            {
+            if s == "Tutorial.PreRelease" && !roles.contains(s) {
                 roles.push(s.clone());
             }
         }
@@ -874,6 +872,7 @@ impl McpStore for InMemoryMcpStore {
                 email: user.email.clone(),
                 display_name: user.computed_display_name(),
                 scopes: roles,
+                xsappname: None,
                 is_pat: true,
                 has_pat_write,
                 has_prerelease,
@@ -884,52 +883,52 @@ impl McpStore for InMemoryMcpStore {
 
     async fn resolve_jwt_user(
         &self,
-        issuer: &str,
-        subject: &str,
-        email: Option<&str>,
-        sap_id_hint: Option<&str>,
-        scopes: &[String],
-        raw_token: Option<&str>,
+        claims: &JwtPrincipalClaims,
     ) -> Result<ResolvedUser, McpDbError> {
         let st = self.state.read().expect("lock");
 
         // Tier 1: (issuer, subject) in UserIdentities
         let mut found_user: Option<&SeedUser> = None;
-        if !issuer.is_empty()
-            && !subject.is_empty()
+        if !claims.issuer.is_empty()
+            && !claims.subject.is_empty()
             && let Some(link) = st
                 .identities
                 .iter()
-                .find(|i| i.issuer == issuer && i.subject == subject)
+                .find(|i| i.issuer == claims.issuer && i.subject == claims.subject)
         {
             found_user = st.users.iter().find(|u| u.id == link.user_id);
         }
 
-        // Tier 2: canonical sapId fast-path (NEVER auto-links by email, #3306)
+        // Tier 2: canonical sapId fast-path ONLY for verified XSUAA `sap.default` principals
+        // whose raw `user_uuid` matches `^[CIDPS][0-9]{5,12}$` (#3306; never `user_name` or email).
         if found_user.is_none()
-            && let Some(hint) = sap_id_hint
-            && is_canonical_sap_id(hint)
+            && let Some(sap_id) = tier2_sap_id_for_principal(claims)
         {
             found_user = st
                 .users
                 .iter()
-                .find(|u| u.sap_id.as_deref() == Some(hint.trim()));
+                .find(|u| u.sap_id.as_deref() == Some(sap_id));
         }
 
         let user = found_user
             .filter(|u| u.anonymized_at.is_none())
             .ok_or_else(|| McpDbError::Unauthorized("unable to resolve user".into()))?;
 
+        let effective_scopes = sanitize_jwt_scopes(claims);
+        let has_prerelease =
+            has_local_prerelease_scope(&effective_scopes, claims.xsappname.as_deref(), false);
+
         Ok(ResolvedUser {
             db_user_id: user.id.clone(),
             sap_id: user.sap_id.clone(),
-            email: user.email.clone().or_else(|| email.map(ToOwned::to_owned)),
+            email: user.email.clone().or_else(|| claims.email.clone()),
             display_name: user.computed_display_name(),
-            scopes: scopes.to_vec(),
+            scopes: effective_scopes,
+            xsappname: claims.xsappname.clone(),
             is_pat: false,
             has_pat_write: false,
-            has_prerelease: has_prerelease_scope(scopes),
-            raw_actor_token: raw_token.map(ToOwned::to_owned),
+            has_prerelease,
+            raw_actor_token: claims.raw_token.clone(),
         })
     }
 

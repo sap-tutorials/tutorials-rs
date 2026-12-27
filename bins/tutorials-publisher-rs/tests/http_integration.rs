@@ -693,3 +693,278 @@ async fn signed_github_webhook_fetches_parses_and_lints_targeted_tutorial() {
     assert_eq!(monitor_runs[0].slugs, vec!["cap-webhook".to_owned()]);
     assert!(!monitor_runs[0].logs.is_empty());
 }
+
+#[tokio::test]
+async fn webhook_enforces_owner_catalog_default_branch_case_insensitive_contribution_and_replay_cache()
+ {
+    sap_btp_env::ensure_rustls_ring_provider();
+    let mock = MockServer::start().await;
+    let sample_md = "---\ntitle: Owned Tutorial\ndescription: Desc\nparser: v2\ntags:\n  - tutorial>beginner\n---\n\n### Step 1\n\nBody.\n";
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/Tutorials/master/tutorials/owned-tut/owned-tut.md",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(sample_md))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/Tutorials/master/tutorials/owned-tut/rules.vr",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/Tutorials-Contribution/master/tutorials/owned-tut/rules.vr",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let store = Arc::new(InMemoryPublishStore::new(PublishConfig {
+        delta_write: true,
+        delta_read: true,
+        delta_skip_carry_forward: true,
+        ..PublishConfig::default()
+    }));
+    store.seed_shell(1, TEST_SHELL_V1).await;
+    store
+        .seed_repo_catalog(vec![tutorials_publish_db::RepoCatalogEntry {
+            slug: "owned-tut".into(),
+            owner: Some("sap-tutorials".into()),
+            repo: "Tutorials".into(),
+            branch: Some("master".into()),
+        }])
+        .await;
+
+    let mut state = test_state(store.clone(), Some(TEST_API_KEY), vec![]);
+    state.webhook_secret = Some(SecretString::new("whsec_guard_test"));
+    state.github_raw_base_url = mock.uri();
+    let router = build_router(state);
+
+    let send_dispatch = |router: axum::Router, delivery_id: &'static str, body_val: Value| async move {
+        let payload = serde_json::to_vec(&body_val).unwrap();
+        let sig = tutorials_webhook::compute_github_signature_256("whsec_guard_test", &payload);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/content/webhook/tutorial-updated")
+            .header("content-type", "application/json")
+            .header("x-hub-signature-256", sig)
+            .header("x-github-delivery", delivery_id)
+            .body(Body::from(payload))
+            .unwrap();
+        router.oneshot(req).await.unwrap()
+    };
+
+    // 1. Foreign GitHub owner -> 403 Forbidden (0 upstream HTTP calls)
+    let r_foreign = send_dispatch(
+        router.clone(),
+        "deliv-1",
+        json!({
+            "event_type": "tutorial-updated",
+            "client_payload": {
+                "repository": "evil-org/Tutorials",
+                "ref": "refs/heads/master",
+                "sha": "1111111",
+                "actor": "attacker",
+                "environment": "prod",
+                "slug": "owned-tut"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(r_foreign.status(), StatusCode::FORBIDDEN);
+
+    // 2. Non-default branch on prod -> 403 Forbidden
+    let r_branch = send_dispatch(
+        router.clone(),
+        "deliv-2",
+        json!({
+            "event_type": "tutorial-updated",
+            "client_payload": {
+                "repository": "sap-tutorials/Tutorials",
+                "ref": "refs/heads/feature/unmerged",
+                "sha": "2222222",
+                "actor": "author",
+                "environment": "prod",
+                "slug": "owned-tut"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(r_branch.status(), StatusCode::FORBIDDEN);
+
+    // 3. Case-variant `-CONTRIBUTION` repo on prod -> 403 Forbidden
+    let r_contrib = send_dispatch(
+        router.clone(),
+        "deliv-3",
+        json!({
+            "event_type": "tutorial-updated",
+            "client_payload": {
+                "repository": "sap-tutorials/Tutorials-CONTRIBUTION",
+                "ref": "refs/heads/master",
+                "sha": "3333333",
+                "actor": "author",
+                "environment": "prod",
+                "slug": "owned-tut"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(r_contrib.status(), StatusCode::FORBIDDEN);
+
+    // 4. Cross-repo spoofing: `sap-tutorials/btp-foundation` attempting to overwrite slug owned by `Tutorials` -> 403 Forbidden
+    let r_cross_repo = send_dispatch(
+        router.clone(),
+        "deliv-4",
+        json!({
+            "event_type": "tutorial-updated",
+            "client_payload": {
+                "repository": "sap-tutorials/btp-foundation",
+                "ref": "refs/heads/main",
+                "sha": "4444444",
+                "actor": "author",
+                "environment": "prod",
+                "slug": "owned-tut"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(r_cross_repo.status(), StatusCode::FORBIDDEN);
+    assert!(mock.received_requests().await.unwrap().is_empty());
+
+    // 5. Legitimate owner + default branch succeeds once, then replayed delivery ID -> 409 Conflict!
+    let good_payload = json!({
+        "event_type": "tutorial-updated",
+        "client_payload": {
+            "repository": "sap-tutorials/Tutorials",
+            "ref": "refs/heads/master",
+            "sha": "5555555",
+            "actor": "jung-thomas",
+            "environment": "prod",
+            "slug": "owned-tut"
+        }
+    });
+    let r_ok = send_dispatch(router.clone(), "deliv-5", good_payload.clone()).await;
+    assert_eq!(r_ok.status(), StatusCode::OK);
+
+    let r_replay_id = send_dispatch(router.clone(), "deliv-5", good_payload.clone()).await;
+    assert_eq!(r_replay_id.status(), StatusCode::CONFLICT);
+
+    // Replaying identical HMAC-signed body with a brand-new X-GitHub-Delivery ALSO rejected!
+    let r_replay_sig = send_dispatch(router.clone(), "deliv-6", good_payload).await;
+    assert_eq!(r_replay_sig.status(), StatusCode::CONFLICT);
+
+    // 6. Direct `/content/publish/append` ALSO blocks case-variant `-CONTRIBUTION` in public namespace!
+    let (_, begin_val) = send_json(
+        &router,
+        Method::POST,
+        "/content/publish/begin",
+        Some(&format!("Bearer {TEST_API_KEY}")),
+        json!({ "trigger": "ci", "expectedSlugCount": 1 }),
+    )
+    .await;
+    let sid = begin_val["sessionId"].as_str().unwrap();
+    let gz_b64 = base64::engine::general_purpose::STANDARD.encode(gzip("<h1>QA leak</h1>"));
+    let (s_app, app_val) = send_json(
+        &router,
+        Method::POST,
+        "/content/publish/append",
+        Some(&format!("Bearer {TEST_API_KEY}")),
+        json!({
+            "sessionId": sid,
+            "files": { "qa-leak-slug": gz_b64 },
+            "sourceRepos": { "qa-leak-slug": "sap-tutorials/btp-foundation-CONTRIBUTION" }
+        }),
+    )
+    .await;
+    assert_eq!(s_app, StatusCode::ACCEPTED);
+    assert_eq!(app_val["blockedContributionSlugs"], json!(["qa-leak-slug"]));
+    assert_eq!(app_val["writtenSlugs"], json!([]));
+}
+
+#[tokio::test]
+async fn med_14_and_trs_05_pre_body_auth_never_polls_unauthenticated_stream_and_preview_escapes_script()
+ {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let store = Arc::new(InMemoryPublishStore::default());
+    let router = build_router(test_state(store, Some(TEST_API_KEY), vec![]));
+
+    // MED-14: Unauthenticated 60 MiB declared payload on `/content/publish/append`,
+    // `/content/preview/render`, and `/content/webhook/tutorial-updated` MUST return 401
+    // immediately with ZERO polls on the request body stream!
+    for uri in [
+        "/content/publish/append",
+        "/content/preview/render",
+        "/content/webhook/tutorial-updated",
+    ] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_clone = Arc::clone(&polls);
+        let counting_stream = futures::stream::poll_fn(move |_cx| {
+            polls_clone.fetch_add(1, Ordering::SeqCst);
+            std::task::Poll::Ready(Some(Ok::<_, std::io::Error>(
+                axum::body::Bytes::from_static(b"{}"),
+            )))
+        });
+
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("content-length", (60 * 1024 * 1024).to_string())
+            .body(Body::from_stream(counting_stream))
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected pre-body 401 on {uri}"
+        );
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            0,
+            "unauthenticated request to {uri} must NEVER poll the body stream"
+        );
+    }
+
+    // TRS-05: `/content/preview/render` escapes mixed-case `</ScRiPt>` / `<!--` and round-trips losslessly
+    let malicious_vr = concat!(
+        "[VALIDATE_1]\n###Rule\nsingle-choice\n###Question\n",
+        "x</SCRIPT><img src=x onerror=alert(1)> </ScRiPt > <!--<script>\n",
+        "###Match\n[x] A\n[ ] B\n[VALIDATE_1]\n"
+    );
+    let req_preview = Request::builder()
+        .method(Method::POST)
+        .uri("/content/preview/render")
+        .header("authorization", format!("Bearer {TEST_API_KEY}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "markdown": "---\ntitle: Preview\nparser: v2\n---\n\n### Step 1\n\nBody.\n[VALIDATE_1]\n",
+                "rulesVr": malicious_vr
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let resp_preview = router.oneshot(req_preview).await.unwrap();
+    assert_eq!(resp_preview.status(), StatusCode::OK);
+    let html_bytes = resp_preview.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(!html.contains("</SCRIPT>"));
+    assert!(!html.contains("</ScRiPt"));
+    assert!(!html.contains("<img src=x onerror=alert(1)>"));
+
+    let open_marker = r#"<script id="rules-vr-source" type="application/json">"#;
+    let start = html.find(open_marker).expect("rules-vr-source") + open_marker.len();
+    let end = html[start..].find("</script>").expect("closing tag") + start;
+    let payload = &html[start..end];
+    assert!(!payload.contains('<') && !payload.contains('>'));
+    let decoded: String = serde_json::from_str(payload).unwrap();
+    assert_eq!(decoded, malicious_vr);
+}

@@ -553,3 +553,40 @@ async fn get_preview_shell_returns_etag_and_not_modified_when_unchanged() {
     assert_eq!(body2["notModified"], true);
     assert!(body2["shellHtml"].is_null());
 }
+
+#[tokio::test]
+async fn preview_escapes_mixed_case_script_breakouts_in_rules_vr_losslessly() {
+    let app = build_test_app(2, 5_000);
+    let md = "---\ntitle: Safe Preview\nparser: v2\n---\n\n### Step 1\n\nHello.\n[VALIDATE_1]\n";
+    let malicious_vr = concat!(
+        "[VALIDATE_1]\n###Rule\nsingle-choice\n###Question\n",
+        "Try </ScRiPt><img src=x onerror=alert(1)> </SCRIPT/x> <!--<script>\n",
+        "###Match\n[x] Safe\n[ ] Unsafe\n[VALIDATE_1]\n"
+    );
+
+    let (s, _, bytes) = send(
+        &app,
+        Method::POST,
+        "/preview/render",
+        Some("Bearer author-jwt"),
+        Some("2.2.0"),
+        Some(json!({
+            "markdown": md,
+            "rulesVr": malicious_vr
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(!html.contains("</ScRiPt>"));
+    assert!(!html.contains("</SCRIPT/x>"));
+    assert!(!html.contains("<img src=x onerror=alert(1)>"));
+
+    let open_marker = r#"<script id="rules-vr-source" type="application/json">"#;
+    let start = html.find(open_marker).expect("rules-vr-source script") + open_marker.len();
+    let end = html[start..].find("</script>").expect("closing script") + start;
+    let payload = &html[start..end];
+    assert!(!payload.contains('<') && !payload.contains('>'));
+    let roundtrip: String = serde_json::from_str(payload).unwrap();
+    assert_eq!(roundtrip, malicious_vr);
+}

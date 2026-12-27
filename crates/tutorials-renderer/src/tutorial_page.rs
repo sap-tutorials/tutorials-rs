@@ -110,11 +110,21 @@ fn is_false(b: &bool) -> bool {
 
 /// Serialize a value to JSON safe for embedding inside `<script type="application/json">`.
 ///
-/// Escapes `</` as `<\/` and `<!--` as `<\!--` so arbitrary strings can never break out
-/// of the `<script>` element.
-fn safe_script_json<T: Serialize>(value: &T) -> String {
-    let raw = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_string());
-    raw.replace("</", "<\\/").replace("<!--", "<\\!--")
+/// Escapes every `<` as `\u003c` and `>` as `\u003e` so mixed-case `</ScRiPt>`, `</script >`,
+/// `<!--`, and `<script>` sequences can never break out of an HTML raw-text `<script>` element,
+/// while `JSON.parse(el.textContent)` recovers the exact original value 100% losslessly.
+#[must_use]
+pub fn safe_script_json<T: Serialize>(value: &T) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+    raw.replace('<', "\\u003c").replace('>', "\\u003e")
+}
+
+/// Serialize raw `rules.vr` into a `<script id="rules-vr-source" type="application/json">`
+/// element matching Hugo's `baseof.html` (`jsonify`) and `Validation.vue` (`JSON.parse(el.textContent)`).
+#[must_use]
+pub fn render_rules_vr_script_tag(rules_vr: &str) -> String {
+    let safe_json = safe_script_json(&rules_vr);
+    format!(r#"<script id="rules-vr-source" type="application/json">{safe_json}</script>"#)
 }
 
 /// Minimal percent-encoding for a query-parameter value (e.g. `?level=...`).
