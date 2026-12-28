@@ -179,6 +179,7 @@ const PAIRED_SHORTCODES: &[&str] = &[
     "os-options",
     "tut-qa-only",
     "tut-walkthrough",
+    "tut-playground",
 ];
 
 const BLOCK_LEAF_SHORTCODES: &[&str] = &["tut-requires", "tut-diagram", "tut-cast", "tut-compare"];
@@ -1056,6 +1057,45 @@ fn render_paired_shortcode(
                 render_step_markdown_inner(notes_md, allow_preview_data_urls, strip_counter);
             format!(
                 r#"<div class="tut-walkthrough" data-walkthrough><div class="tut-walkthrough-code">{rendered_code}</div><div class="tut-walkthrough-notes">{rendered_notes}</div></div>"#
+            )
+        }
+        "tut-playground" => {
+            let files_raw = get("files");
+            let title_raw = get("title");
+            let title = if title_raw.is_empty() {
+                "ABAP Cloud & CDS Playground"
+            } else {
+                title_raw
+            };
+            let entity = get("entity");
+            let unit = get("unit");
+            let safe_json = files_raw.replace('<', "\\u003c");
+            let mut attrs = format!(r#" data-title="{}""#, escape_html(title));
+            if !entity.is_empty() {
+                attrs.push_str(&format!(r#" data-entity="{}""#, escape_html(entity)));
+            }
+            if unit == "true" {
+                attrs.push_str(r#" data-unit="true""#);
+            }
+            let mut fallback = String::new();
+            if let Ok(serde_json::Value::Array(arr)) =
+                serde_json::from_str::<serde_json::Value>(files_raw)
+            {
+                for item in arr {
+                    let fname = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("demo.abap");
+                    let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    fallback.push_str(&format!(
+                        r#"<pre class="tut-abap-playground__pre"><code data-file="{}">{}</code></pre>"#,
+                        escape_html(fname),
+                        escape_html(content)
+                    ));
+                }
+            }
+            format!(
+                r#"<div class="tut-abap-playground" data-abap-playground{attrs}><script type="application/json" class="tut-abap-playground-files">{safe_json}</script><div class="tut-abap-playground__fallback">{fallback}</div></div>"#
             )
         }
         _ => String::new(),
