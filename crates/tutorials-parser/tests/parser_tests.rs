@@ -405,6 +405,12 @@ Only visible on QA.
 ::diagram[arch.svg]{alt=\"System architecture\" theme=auto}
 ::cast[demo.cast]{rows=24 speed=2}
 ::compare{before=\"old.png\" after=\"new.png\" labels=\"Old|New\"}
+
+:::playground{title=\"Try ABAP 2611\" entity=\"/DMO/FLIGHT\"}
+```abap [demo.abap]
+out->write( string`Hello 2611` ).
+```
+:::
 ";
     let prod_ctx = ExpandDirectivesContext {
         slug: "demo".into(),
@@ -428,6 +434,8 @@ Only visible on QA.
     assert!(prod_out.contains(r#"{{< tut-diagram label="arch.svg""#));
     assert!(prod_out.contains(r#"{{< tut-cast label="demo.cast""#));
     assert!(prod_out.contains(r#"{{< tut-compare before="https://raw.githubusercontent.com/sap-tutorials/Tutorials/main/tutorials/demo/old.png""#));
+    assert!(prod_out.contains(r#"{{% tut-playground files="#));
+    assert!(prod_out.contains(r#"title="Try ABAP 2611" entity="/DMO/FLIGHT""#));
 
     // On QA channel, qa-only renders shortcode
     let qa_ctx = ExpandDirectivesContext {

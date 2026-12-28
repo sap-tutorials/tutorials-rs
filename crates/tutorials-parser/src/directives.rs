@@ -642,6 +642,28 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
             },
         ],
     },
+    DirectiveSchema {
+        name: "playground",
+        kind: DirectiveKind::Container,
+        label_required: false,
+        attrs: &[
+            AttrSchema {
+                name: "title",
+                ty: AttrSchemaType::Str,
+                required: false,
+            },
+            AttrSchema {
+                name: "entity",
+                ty: AttrSchemaType::Str,
+                required: false,
+            },
+            AttrSchema {
+                name: "unit",
+                ty: AttrSchemaType::Bool,
+                required: false,
+            },
+        ],
+    },
 ];
 
 fn lookup_schema(name: &str) -> Option<&'static DirectiveSchema> {
@@ -1169,6 +1191,100 @@ fn render_walkthrough(node: &DirectiveNode, slug: &str) -> Result<(String, Strin
     Ok((code_part, strip_dangerous_html(&notes_part, false)))
 }
 
+fn extract_playground_files_json(body: &str) -> String {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut files = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let trimmed_start = lines[i].trim_start_matches([' ', '\t']);
+        let fence_char = if trimmed_start.starts_with("```") {
+            Some('`')
+        } else if trimmed_start.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        let Some(fc) = fence_char else {
+            i += 1;
+            continue;
+        };
+        let marker_len = trimmed_start.chars().take_while(|&c| c == fc).count();
+        let info = trimmed_start[marker_len..].trim();
+
+        let mut close_idx = i + 1;
+        while close_idx < lines.len() {
+            let ct = lines[close_idx].trim_start_matches([' ', '\t']);
+            let run = ct.chars().take_while(|&c| c == fc).count();
+            if run >= marker_len && ct[run..].trim().is_empty() {
+                break;
+            }
+            close_idx += 1;
+        }
+
+        let mut content = lines[i + 1..close_idx].join("\n");
+        content.push('\n');
+
+        let raw_lang = info
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '+' && c != '-')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("abap")
+            .to_ascii_lowercase();
+
+        let mut file_name = String::new();
+        if let Some(lb) = info.find('[')
+            && let Some(rb_rel) = info[lb + 1..].find(']')
+        {
+            file_name = info[lb + 1..lb + 1 + rb_rel].trim().to_string();
+        }
+        if file_name.is_empty() {
+            let idx = files.len() + 1;
+            file_name = match raw_lang.as_str() {
+                "cds" | "ddls" | "asddls" => {
+                    if idx == 1 {
+                        "zi_view.ddls.asddls".into()
+                    } else {
+                        format!("zi_view_{idx}.ddls.asddls")
+                    }
+                }
+                "bdef" | "asbdef" => {
+                    if idx == 1 {
+                        "zi_view.bdef.asbdef".into()
+                    } else {
+                        format!("zi_view_{idx}.bdef.asbdef")
+                    }
+                }
+                _ => {
+                    if idx == 1 {
+                        "demo.abap".into()
+                    } else {
+                        format!("part_{idx}.abap")
+                    }
+                }
+            };
+        }
+
+        files.push(serde_json::json!({
+            "name": file_name,
+            "lang": raw_lang,
+            "content": content,
+        }));
+        i = close_idx + 1;
+    }
+
+    if files.is_empty() && !normalized.trim().is_empty() {
+        files.push(serde_json::json!({
+            "name": "demo.abap",
+            "lang": "abap",
+            "content": format!("{}\n", normalized.trim()),
+        }));
+    }
+
+    serde_json::to_string(&files).unwrap_or_else(|_| "[]".into())
+}
+
 fn render_node(node: &DirectiveNode, ctx: &ExpandDirectivesContext) -> Result<String, ParserError> {
     let repo = ctx.repo.as_deref().unwrap_or("");
     let branch = ctx.branch.as_deref().unwrap_or("main");
@@ -1541,6 +1657,31 @@ fn render_node(node: &DirectiveNode, ctx: &ExpandDirectivesContext) -> Result<St
                 "tut-walkthrough",
                 DirectiveKind::Container,
                 &[("code", code), ("notes", notes)],
+                Some(""),
+            ))
+        }
+        "playground" => {
+            let files_json = extract_playground_files_json(node.body.as_deref().unwrap_or(""));
+            let mut params = vec![("files", files_json)];
+            if let Some(t) = node.attrs.get("title") {
+                let s = t.as_display_string();
+                if !s.trim().is_empty() {
+                    params.push(("title", s));
+                }
+            }
+            if let Some(e) = node.attrs.get("entity") {
+                let s = e.as_display_string();
+                if !s.trim().is_empty() {
+                    params.push(("entity", s));
+                }
+            }
+            if matches!(node.attrs.get("unit"), Some(AttrValue::Bool(true))) {
+                params.push(("unit", "true".to_string()));
+            }
+            Ok(build_shortcode(
+                "tut-playground",
+                DirectiveKind::Container,
+                &params,
                 Some(""),
             ))
         }
