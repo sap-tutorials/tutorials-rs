@@ -64,13 +64,14 @@ jobs:
             --bin tutorials-mcp-rs \
             --bin tutorials-sage-rs \
             --bin tutorials-lint-cli \
-            --bin tutorials-highlight-cds
+            --bin tutorials-highlight-cds \
+            --bin tutorials-batch-cli
 
       - name: Stage release artifacts & SHA-256 checksums
         working-directory: tutorials-rs
         run: |
           mkdir -p release-dist
-          for bin in tutorials-publisher-rs tutorials-mcp-rs tutorials-sage-rs tutorials-lint-cli tutorials-highlight-cds; do
+          for bin in tutorials-publisher-rs tutorials-mcp-rs tutorials-sage-rs tutorials-lint-cli tutorials-highlight-cds tutorials-batch-cli; do
             cp "target/x86_64-unknown-linux-musl/release/${bin}" "release-dist/${bin}-linux-x64-musl"
             chmod +x "release-dist/${bin}-linux-x64-musl"
           done
@@ -89,5 +90,5 @@ jobs:
           else
             gh release create "$TAG" release-dist/* \
               --title "tutorials-rs ${TAG}" \
-              --notes "Static Linux x86_64-musl binaries for \`tutorials-publisher-rs\`, \`tutorials-mcp-rs\`, \`tutorials-sage-rs\`, \`tutorials-lint-cli\`, and \`tutorials-highlight-cds\`. Verify downloads against \`SHA256SUMS.txt\`."
+              --notes "Static Linux x86_64-musl binaries for \`tutorials-publisher-rs\`, \`tutorials-mcp-rs\`, \`tutorials-sage-rs\`, \`tutorials-lint-cli\`, \`tutorials-highlight-cds\`, and \`tutorials-batch-cli\`. Verify downloads against \`SHA256SUMS.txt\`."
           fi
