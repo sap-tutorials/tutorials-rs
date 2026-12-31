@@ -799,6 +799,8 @@ pub fn compose_tutorial(
         sync_groups: extracted.sync_groups,
     };
     let opt_res = convert_option_blocks(&processed, &opt_cfg)?;
+    let has_os_options = opt_res.has_os_options;
+    let os_list = opt_res.os_list;
     warnings.extend(opt_res.warnings);
     processed = opt_res.content;
 
@@ -885,6 +887,8 @@ pub fn compose_tutorial(
         you_will_learn: resolved_ywl,
         prerequisites: resolved_prerequisites,
         steps,
+        has_os_options,
+        os_list,
         branch_specs,
         warnings,
         rules_vr: parsed_rules_vr,
