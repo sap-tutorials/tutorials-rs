@@ -263,6 +263,10 @@ pub struct ComposedTutorial {
     pub prerequisites: Option<String>,
     #[serde(default)]
     pub steps: Vec<TutorialStep>,
+    #[serde(default)]
+    pub has_os_options: bool,
+    #[serde(default)]
+    pub os_list: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_specs: Option<BranchSpecs>,
     #[serde(default)]
