@@ -1060,43 +1060,100 @@ fn render_paired_shortcode(
             )
         }
         "tut-playground" => {
-            let files_raw = get("files");
+            let files_raw = get("files").replace('\r', "");
+            let runtime_raw = get("runtime").trim().to_ascii_lowercase();
+            let runtime = if runtime_raw.is_empty() {
+                "abap"
+            } else {
+                runtime_raw.as_str()
+            };
+            let mode = get("mode").trim().to_ascii_lowercase();
+            let default_title = if mode == "notebook" {
+                "Python Notebook — SAP Business AI Platform"
+            } else if mode == "terminal" {
+                "SAP Business AI Platform CLI Terminal"
+            } else if mode == "repl" {
+                "SAP CAP Interactive REPL"
+            } else if runtime == "cap" {
+                "SAP CAP (CDS + OData V4) Playground"
+            } else if runtime == "python" {
+                "Python for SAP Business AI Platform Playground"
+            } else if runtime == "platform" {
+                "SAP Business AI Platform Simulator"
+            } else if runtime == "mesh" {
+                "SAP Business AI Platform Mesh Playground"
+            } else {
+                "ABAP Cloud & CDS Playground"
+            };
             let title_raw = get("title");
             let title = if title_raw.is_empty() {
-                "ABAP Cloud & CDS Playground"
+                default_title
             } else {
                 title_raw
             };
-            let entity = get("entity");
-            let unit = get("unit");
             let safe_json = files_raw.replace('<', "\\u003c");
-            let mut attrs = format!(r#" data-title="{}""#, escape_html(title));
-            if !entity.is_empty() {
-                attrs.push_str(&format!(r#" data-entity="{}""#, escape_html(entity)));
-            }
-            if unit == "true" {
-                attrs.push_str(r#" data-unit="true""#);
-            }
-            let mut fallback = String::new();
-            if let Ok(serde_json::Value::Array(arr)) =
-                serde_json::from_str::<serde_json::Value>(files_raw)
-            {
-                for item in arr {
-                    let fname = item
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("demo.abap");
-                    let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    fallback.push_str(&format!(
-                        r#"<pre class="tut-abap-playground__pre"><code data-file="{}">{}</code></pre>"#,
-                        escape_html(fname),
-                        escape_html(content)
-                    ));
+
+            let build_fallback = |pre_class: &str| {
+                let mut fallback = String::new();
+                if let Ok(serde_json::Value::Array(arr)) =
+                    serde_json::from_str::<serde_json::Value>(&files_raw)
+                {
+                    for item in arr {
+                        let fname = item
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("demo.abap");
+                        let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                        fallback.push_str(&format!(
+                            r#"<pre class="{pre_class}"><code data-file="{}">{}</code></pre>"#,
+                            escape_html(fname),
+                            escape_html(content)
+                        ));
+                    }
                 }
+                fallback
+            };
+
+            if runtime == "abap" {
+                let entity = get("entity");
+                let unit = get("unit");
+                let mut attrs = format!(r#" data-title="{}""#, escape_html(title));
+                if !entity.is_empty() {
+                    attrs.push_str(&format!(r#" data-entity="{}""#, escape_html(entity)));
+                }
+                if unit == "true" {
+                    attrs.push_str(r#" data-unit="true""#);
+                }
+                let fallback = build_fallback("tut-abap-playground__pre");
+                format!(
+                    r#"<div class="tut-abap-playground" data-abap-playground{attrs}><script type="application/json" class="tut-abap-playground-files">{safe_json}</script><div class="tut-abap-playground__fallback">{fallback}</div></div>"#
+                )
+            } else {
+                let request = get("request");
+                let command = get("command");
+                let persona = get("persona");
+                let mut attrs = format!(
+                    r#" data-runtime="{}" data-title="{}""#,
+                    escape_html(runtime),
+                    escape_html(title)
+                );
+                if !mode.is_empty() {
+                    attrs.push_str(&format!(r#" data-mode="{}""#, escape_html(&mode)));
+                }
+                if !request.is_empty() {
+                    attrs.push_str(&format!(r#" data-request="{}""#, escape_html(request)));
+                }
+                if !command.is_empty() {
+                    attrs.push_str(&format!(r#" data-command="{}""#, escape_html(command)));
+                }
+                if !persona.is_empty() {
+                    attrs.push_str(&format!(r#" data-persona="{}""#, escape_html(persona)));
+                }
+                let fallback = build_fallback("tut-platform-playground__pre");
+                format!(
+                    r#"<div class="tut-platform-playground" data-platform-playground{attrs}><script type="application/json" class="tut-platform-playground-files">{safe_json}</script><div class="tut-platform-playground__fallback">{fallback}</div></div>"#
+                )
             }
-            format!(
-                r#"<div class="tut-abap-playground" data-abap-playground{attrs}><script type="application/json" class="tut-abap-playground-files">{safe_json}</script><div class="tut-abap-playground__fallback">{fallback}</div></div>"#
-            )
         }
         _ => String::new(),
     }
@@ -1442,14 +1499,24 @@ fn render_fenced_code_block(info: &str, code: &str) -> String {
 // ─── GFM Alert Blockquote Detection ─────────────────────────────────────────
 
 static GFM_ALERT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?i)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))?$").unwrap()
+    Regex::new(r"^(?i)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|RESULT)\](?:[ \t]+(.*))?$").unwrap()
 });
 static GFM_DETAILS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?i)\[!DETAILS(\+)?\][ \t]+(.+)$").unwrap());
+static GFM_COLLAPSIBLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?i)\[!(TROUBLESHOOT|HINT|SOLUTION)(\+)?\](?:[ \t]+(.*))?$").unwrap()
+});
 
 enum DetectedAlert {
-    Aside { kind: String, title: String },
-    Details { title: String, open: bool },
+    Aside {
+        kind: String,
+        title: String,
+    },
+    Details {
+        kind: String,
+        title: String,
+        open: bool,
+    },
 }
 
 /// Inspect the leading events of a blockquote to see if it starts with a GFM alert marker.
@@ -1478,27 +1545,29 @@ fn detect_and_strip_gfm_alert<'a>(inner_events: &mut Vec<Event<'a>>) -> Option<D
     let trimmed = combined.trim();
     if let Some(caps) = GFM_ALERT_RE.captures(trimmed) {
         let kind = caps[1].to_ascii_lowercase();
-        let title = title_case_word(&kind);
-        let trailing = caps.get(2).map_or("", |m| m.as_str()).trim().to_string();
-
-        if trailing.is_empty() {
-            inner_events.drain(1..text_end);
-            // Strip immediate SoftBreak or HardBreak after `[!NOTE]`
-            if inner_events
-                .get(1)
-                .is_some_and(|e| matches!(e, Event::SoftBreak | Event::HardBreak))
-            {
-                inner_events.remove(1);
-            }
-            // If the opening paragraph is now empty (`Start(Paragraph), End(Paragraph)`), drop it.
-            if inner_events.len() >= 2 && matches!(inner_events[1], Event::End(TagEnd::Paragraph)) {
-                inner_events.drain(0..2);
-            }
+        let default_title = if kind == "result" {
+            "You should see".to_string()
         } else {
-            inner_events.splice(
-                1..text_end,
-                std::iter::once(Event::Text(CowStr::Boxed(trailing.into_boxed_str()))),
-            );
+            title_case_word(&kind)
+        };
+        let trailing = caps.get(2).map_or("", |m| m.as_str()).trim().to_string();
+        let title = if trailing.is_empty() {
+            default_title
+        } else {
+            trailing
+        };
+
+        inner_events.drain(1..text_end);
+        // Strip immediate SoftBreak or HardBreak after `[!NOTE]` / `[!RESULT]`
+        if inner_events
+            .get(1)
+            .is_some_and(|e| matches!(e, Event::SoftBreak | Event::HardBreak))
+        {
+            inner_events.remove(1);
+        }
+        // If the opening paragraph is now empty (`Start(Paragraph), End(Paragraph)`), drop it.
+        if inner_events.len() >= 2 && matches!(inner_events[1], Event::End(TagEnd::Paragraph)) {
+            inner_events.drain(0..2);
         }
         return Some(DetectedAlert::Aside { kind, title });
     }
@@ -1516,7 +1585,33 @@ fn detect_and_strip_gfm_alert<'a>(inner_events: &mut Vec<Event<'a>>) -> Option<D
         if inner_events.len() >= 2 && matches!(inner_events[1], Event::End(TagEnd::Paragraph)) {
             inner_events.drain(0..2);
         }
-        return Some(DetectedAlert::Details { title, open });
+        return Some(DetectedAlert::Details {
+            kind: "details".to_string(),
+            title,
+            open,
+        });
+    }
+
+    if let Some(caps) = GFM_COLLAPSIBLE_RE.captures(trimmed) {
+        let kind = caps[1].to_ascii_lowercase();
+        let open = caps.get(2).is_some();
+        let custom_title = caps.get(3).map_or("", |m| m.as_str()).trim();
+        let title = if custom_title.is_empty() {
+            title_case_word(&kind)
+        } else {
+            custom_title.to_string()
+        };
+        inner_events.drain(1..text_end);
+        if inner_events
+            .get(1)
+            .is_some_and(|e| matches!(e, Event::SoftBreak | Event::HardBreak))
+        {
+            inner_events.remove(1);
+        }
+        if inner_events.len() >= 2 && matches!(inner_events[1], Event::End(TagEnd::Paragraph)) {
+            inner_events.drain(0..2);
+        }
+        return Some(DetectedAlert::Details { kind, title, open });
     }
 
     None
@@ -1659,10 +1754,10 @@ fn transform_events<'a>(
                             r#"<aside class="alert alert-{kind}" role="note"><p class="alert__title">{}</p><div class="alert__body">{body_html}</div></aside>"#,
                             escape_html(&title)
                         ),
-                        DetectedAlert::Details { title, open } => {
+                        DetectedAlert::Details { kind, title, open } => {
                             let open_attr = if open { " open" } else { "" };
                             format!(
-                                r#"<details class="alert alert-details"{open_attr}><summary class="alert__summary">{}</summary><div class="alert__body">{body_html}</div></details>"#,
+                                r#"<details class="alert alert-{kind}"{open_attr}><summary class="alert__summary">{}</summary><div class="alert__body">{body_html}</div></details>"#,
                                 escape_html(&title)
                             )
                         }
