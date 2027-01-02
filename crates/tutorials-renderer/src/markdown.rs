@@ -2088,3 +2088,64 @@ pub fn extract_plain_body_text(html: &str) -> String {
     }
     out
 }
+
+// ─── Fail-Closed Unrendered Directive / Alert / Shortcode Guard ───────────────
+
+static CODE_PRE_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)<\s*(?:script|style|pre|code)\b[^>]*>[\s\S]*?<\s*/\s*(?:script|style|pre|code)\s*>",
+    )
+    .unwrap()
+});
+
+static UNRENDERED_BLOCK_DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<p>\s*(:::[a-z][a-z0-9-]*\b|::[a-z][a-z0-9-]*[\[\{])").unwrap()
+});
+
+static UNRENDERED_SHORTCODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{[%<]\s*/?[a-z][a-z0-9-]*\b").unwrap());
+
+static UNRENDERED_GFM_ALERT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)<blockquote>\s*<p>\s*(\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|RESULT|DETAILS\+?|TROUBLESHOOT\+?|HINT\+?|SOLUTION\+?)\])",
+    )
+    .unwrap()
+});
+
+/// Inspect rendered tutorial HTML outside `<script>`, `<style>`, `<pre>`, and
+/// `<code>` blocks for unexpanded block directives (`:::name`, `::name[...]`),
+/// unexpanded Hugo shortcodes (`{{% ... %}}` / `{{< ... >}}`), or raw GFM alert
+/// blockquotes (`<blockquote><p>[!RESULT]...`).
+///
+/// Used as a fail-closed guard in `tutorials-publisher-rs` so a stale binary
+/// never commits raw directive markup into HANA — instead it refuses the
+/// zero-Hugo fast-path and lets CI fall back to Hugo.
+#[must_use]
+pub fn find_unrendered_artifacts(html: &str) -> Vec<String> {
+    let scrubbed = CODE_PRE_BLOCK_RE.replace_all(html, " ");
+    let mut findings = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for caps in UNRENDERED_BLOCK_DIRECTIVE_RE.captures_iter(&scrubbed) {
+        let token = caps[1].to_string();
+        let entry = format!("unexpanded directive '{token}'");
+        if seen.insert(entry.clone()) {
+            findings.push(entry);
+        }
+    }
+    for m in UNRENDERED_SHORTCODE_RE.find_iter(&scrubbed) {
+        let entry = format!("unexpanded shortcode '{}'", m.as_str().trim());
+        if seen.insert(entry.clone()) {
+            findings.push(entry);
+        }
+    }
+    for caps in UNRENDERED_GFM_ALERT_RE.captures_iter(&scrubbed) {
+        let token = caps[1].to_string();
+        let entry = format!("unrendered alert '{token}'");
+        if seen.insert(entry.clone()) {
+            findings.push(entry);
+        }
+    }
+
+    findings
+}

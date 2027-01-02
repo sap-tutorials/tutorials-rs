@@ -14,7 +14,9 @@ pub mod seo_feeds;
 pub mod tutorial_page;
 pub mod u1_assets;
 
-pub use markdown::{escape_html, extract_plain_body_text, render_step_markdown};
+pub use markdown::{
+    escape_html, extract_plain_body_text, find_unrendered_artifacts, render_step_markdown,
+};
 pub use seo_feeds::{
     LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, SitemapEntry, SitemapKind,
     generate_llms_full_txt, generate_llms_txt, generate_sitemap_xml,

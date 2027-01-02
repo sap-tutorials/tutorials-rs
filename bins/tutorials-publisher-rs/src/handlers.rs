@@ -27,6 +27,7 @@ use tutorials_images::{
 };
 use tutorials_parser::{
     Channel, ComposeOptions, LintSeverity, compose_tutorial, lint_tutorial_markdown,
+    registered_directive_names,
 };
 use tutorials_publish_db::{
     AppendBatchInput, BeginSessionInput, CommitSessionInput, FileEntry, PublishDbError,
@@ -35,8 +36,8 @@ use tutorials_publish_db::{
 };
 use tutorials_renderer::{
     LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, RelatedTutorialCard, SitemapEntry,
-    SitemapKind, TutorialAssetManifest, TutorialRenderOptions, generate_llms_full_txt,
-    generate_llms_txt, generate_sitemap_xml, render_rules_vr_script_tag,
+    SitemapKind, TutorialAssetManifest, TutorialRenderOptions, find_unrendered_artifacts,
+    generate_llms_full_txt, generate_llms_txt, generate_sitemap_xml, render_rules_vr_script_tag,
     render_standalone_preview_html, render_tutorial_full_doc,
 };
 use tutorials_shell::{compute_phase_token, shell_hash};
@@ -128,7 +129,7 @@ pub async fn require_webhook_preauth_middleware(
     next.run(req).await
 }
 
-/// `GET /health/ready` — verifies HANA pool / store readiness.
+/// `GET /health/ready` — verifies HANA pool / store readiness and reports build provenance.
 pub async fn health_ready(State(state): State<AppState>) -> Response {
     match state.store.health_check().await {
         Ok(()) => (
@@ -137,6 +138,10 @@ pub async fn health_ready(State(state): State<AppState>) -> Response {
                 "status": "ok",
                 "service": "tutorials-publisher-rs",
                 "namespace": state.store.config().namespace,
+                "version": env!("CARGO_PKG_VERSION"),
+                "releaseTag": env!("TUTORIALS_RS_RELEASE_TAG"),
+                "buildSha": env!("TUTORIALS_RS_BUILD_SHA"),
+                "directiveCount": registered_directive_names().len(),
             })),
         )
             .into_response(),
@@ -1096,7 +1101,27 @@ pub async fn webhook_tutorial_updated_handler(
                                 ..render_opts.clone()
                             };
                             let doc = render_tutorial_full_doc(&composed, shell, &slug_render_opts);
-                            if let (Ok(gz_html), Ok(gz_src)) = (
+                            let unrendered = find_unrendered_artifacts(&doc.full_html);
+                            if !unrendered.is_empty() {
+                                let reason = format!(
+                                    "Fail-closed render guard rejected zero-Hugo publish ({}); falling back to Hugo",
+                                    unrendered.join(", ")
+                                );
+                                warn!(slug = %composed.slug, %reason, "zero-Hugo render guard triggered");
+                                monitor_logs.push(PublishMonitorLogEntry {
+                                    phase: "validate".into(),
+                                    level: "ERROR".into(),
+                                    slug: Some(composed.slug.clone()),
+                                    message: reason.clone(),
+                                    details: None,
+                                });
+                                failed.push(json!({
+                                    "slug": composed.slug,
+                                    "stage": "render-guard",
+                                    "error": reason,
+                                    "artifacts": unrendered,
+                                }));
+                            } else if let (Ok(gz_html), Ok(gz_src)) = (
                                 gzip_bytes(doc.full_html.as_bytes()),
                                 gzip_bytes(src.markdown.as_bytes()),
                             ) {

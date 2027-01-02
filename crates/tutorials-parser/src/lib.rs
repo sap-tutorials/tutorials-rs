@@ -28,7 +28,7 @@ pub use compose::{compose_tutorial, render_hugo_frontmatter};
 pub use directives::{
     AttrValue, DirectiveKind, DirectiveNode, DirectiveOutputFormat, DirectiveWarning,
     ExpandDirectivesContext, ParsedAttrs, escape_shortcode_param, expand_directives,
-    normalize_blockquote_alerts, parse_directives, tokenize_attrs,
+    normalize_blockquote_alerts, parse_directives, registered_directive_names, tokenize_attrs,
 };
 pub use frontmatter::{
     CustomSyncGroup, FrontmatterExtraction, clean_prerequisites, extract_frontmatter,

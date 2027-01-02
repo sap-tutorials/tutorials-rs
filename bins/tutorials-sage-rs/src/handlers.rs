@@ -197,6 +197,9 @@ pub async fn health_ready(State(state): State<SageAppState>) -> Response {
                 "service": "tutorials-sage-rs",
                 "channel": "sage",
                 "namespace": state.namespace,
+                "version": env!("CARGO_PKG_VERSION"),
+                "releaseTag": env!("TUTORIALS_RS_RELEASE_TAG"),
+                "buildSha": env!("TUTORIALS_RS_BUILD_SHA"),
             })),
         )
             .into_response(),
