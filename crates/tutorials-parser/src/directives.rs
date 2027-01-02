@@ -662,6 +662,31 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
                 ty: AttrSchemaType::Bool,
                 required: false,
             },
+            AttrSchema {
+                name: "runtime",
+                ty: AttrSchemaType::Enum(&["abap", "cap", "python", "platform", "mesh"]),
+                required: false,
+            },
+            AttrSchema {
+                name: "mode",
+                ty: AttrSchemaType::Enum(&["standard", "notebook", "terminal", "repl"]),
+                required: false,
+            },
+            AttrSchema {
+                name: "request",
+                ty: AttrSchemaType::Str,
+                required: false,
+            },
+            AttrSchema {
+                name: "command",
+                ty: AttrSchemaType::Str,
+                required: false,
+            },
+            AttrSchema {
+                name: "persona",
+                ty: AttrSchemaType::Str,
+                required: false,
+            },
         ],
     },
 ];
@@ -1191,10 +1216,65 @@ fn render_walkthrough(node: &DirectiveNode, slug: &str) -> Result<(String, Strin
     Ok((code_part, strip_dangerous_html(&notes_part, false)))
 }
 
-fn extract_playground_files_json(body: &str) -> String {
+struct PlaygroundFileEntry {
+    name: String,
+    lang: String,
+    content: String,
+}
+
+static ABAP_CDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|\n)\s*(?:@AbapCatalog|@AccessControl|define\s+(?:root\s+)?(?:view\s+entity|custom\s+entity|abstract\s+entity|table\s+function|behavior\s+for)\b|annotate\s+view\b|grant\s+select\s+on\b|as\s+select\s+from\s+/)",
+    )
+    .unwrap()
+});
+
+static CAP_SERVICE_CDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)(?:^|\n)\s*service\s+[A-Za-z_][A-Za-z0-9_.]*\s*(?:\(|\{|as\b)").unwrap()
+});
+
+static PLAYGROUND_FILE_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(?:file|title|name)=["']?([^"'\s\]]+)["']?"#).unwrap());
+
+static PERCENT_CELL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*# %%(?:[ \t]|$)").unwrap());
+
+const PLATFORM_CONFIG_BASENAMES: &[&str] = &[
+    "mta.yaml",
+    "mta.yml",
+    "xs-app.json",
+    "xs-security.json",
+    "manifest.yaml",
+    "manifest.yml",
+    "destinations.json",
+];
+
+fn base_name_lower(file_path: &str) -> String {
+    file_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn pick_unique_name(preferred: &str, fallback: String, used_names: &mut HashSet<String>) -> String {
+    if !used_names.contains(preferred) {
+        used_names.insert(preferred.to_string());
+        preferred.to_string()
+    } else {
+        used_names.insert(fallback.clone());
+        fallback
+    }
+}
+
+fn extract_playground_files(
+    body: &str,
+    explicit_runtime: Option<&str>,
+) -> Vec<PlaygroundFileEntry> {
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut files = Vec::new();
+    let mut used_names = HashSet::new();
     let mut i = 0usize;
 
     while i < lines.len() {
@@ -1239,50 +1319,270 @@ fn extract_playground_files_json(body: &str) -> String {
         {
             file_name = info[lb + 1..lb + 1 + rb_rel].trim().to_string();
         }
+        if file_name.is_empty()
+            && let Some(caps) = PLAYGROUND_FILE_ATTR_RE.captures(info)
+            && let Some(m) = caps.get(1)
+        {
+            file_name = m.as_str().trim().to_string();
+        }
         if file_name.is_empty() {
             let idx = files.len() + 1;
             file_name = match raw_lang.as_str() {
-                "cds" | "ddls" | "asddls" => {
-                    if idx == 1 {
-                        "zi_view.ddls.asddls".into()
+                "ddls" | "asddls" => pick_unique_name(
+                    "zi_view.ddls.asddls",
+                    format!("zi_view_{idx}.ddls.asddls"),
+                    &mut used_names,
+                ),
+                "bdef" | "asbdef" => pick_unique_name(
+                    "zi_view.bdef.asbdef",
+                    format!("zi_view_{idx}.bdef.asbdef"),
+                    &mut used_names,
+                ),
+                "cds" => {
+                    if explicit_runtime == Some("abap") || ABAP_CDS_RE.is_match(&content) {
+                        pick_unique_name(
+                            "zi_view.ddls.asddls",
+                            format!("zi_view_{idx}.ddls.asddls"),
+                            &mut used_names,
+                        )
+                    } else if CAP_SERVICE_CDS_RE.is_match(&content) {
+                        pick_unique_name(
+                            "srv/service.cds",
+                            format!("srv/service_{idx}.cds"),
+                            &mut used_names,
+                        )
                     } else {
-                        format!("zi_view_{idx}.ddls.asddls")
+                        pick_unique_name(
+                            "db/schema.cds",
+                            format!("db/schema_{idx}.cds"),
+                            &mut used_names,
+                        )
                     }
                 }
-                "bdef" | "asbdef" => {
-                    if idx == 1 {
-                        "zi_view.bdef.asbdef".into()
-                    } else {
-                        format!("zi_view_{idx}.bdef.asbdef")
-                    }
+                "js" | "javascript" | "mjs" | "cjs" => pick_unique_name(
+                    "srv/service.js",
+                    format!("srv/service_{idx}.js"),
+                    &mut used_names,
+                ),
+                "ipynb" | "notebook" => pick_unique_name(
+                    "notebook.ipynb",
+                    format!("notebook_{idx}.ipynb"),
+                    &mut used_names,
+                ),
+                "py" | "python" => {
+                    pick_unique_name("main.py", format!("script_{idx}.py"), &mut used_names)
                 }
-                _ => {
-                    if idx == 1 {
-                        "demo.abap".into()
-                    } else {
-                        format!("part_{idx}.abap")
-                    }
+                "md" | "markdown" => {
+                    pick_unique_name("notes.md", format!("notes_{idx}.md"), &mut used_names)
                 }
+                "yaml" | "yml" => {
+                    pick_unique_name("mta.yaml", format!("config_{idx}.yaml"), &mut used_names)
+                }
+                "json" => {
+                    pick_unique_name("xs-app.json", format!("config_{idx}.json"), &mut used_names)
+                }
+                "csv" => pick_unique_name(
+                    "db/data/Books.csv",
+                    format!("db/data/data_{idx}.csv"),
+                    &mut used_names,
+                ),
+                "sh" | "bash" | "console" | "shell" => {
+                    pick_unique_name("commands.sh", format!("commands_{idx}.sh"), &mut used_names)
+                }
+                _ => pick_unique_name("demo.abap", format!("part_{idx}.abap"), &mut used_names),
             };
+        } else {
+            used_names.insert(file_name.clone());
         }
 
-        files.push(serde_json::json!({
-            "name": file_name,
-            "lang": raw_lang,
-            "content": content,
-        }));
+        files.push(PlaygroundFileEntry {
+            name: file_name,
+            lang: raw_lang,
+            content,
+        });
         i = close_idx + 1;
     }
 
     if files.is_empty() && !normalized.trim().is_empty() {
-        files.push(serde_json::json!({
-            "name": "demo.abap",
-            "lang": "abap",
-            "content": format!("{}\n", normalized.trim()),
-        }));
+        files.push(PlaygroundFileEntry {
+            name: "demo.abap".into(),
+            lang: "abap".into(),
+            content: format!("{}\n", normalized.trim()),
+        });
     }
 
-    serde_json::to_string(&files).unwrap_or_else(|_| "[]".into())
+    files
+}
+
+fn detect_playground_runtime(
+    files: &[PlaygroundFileEntry],
+    explicit_runtime: Option<&str>,
+    explicit_mode: Option<&str>,
+) -> &'static str {
+    if let Some(rt) = explicit_runtime {
+        match rt {
+            "abap" => return "abap",
+            "cap" => return "cap",
+            "python" => return "python",
+            "platform" => return "platform",
+            "mesh" => return "mesh",
+            _ => {}
+        }
+    }
+
+    let mut has_abap = false;
+    let mut has_cap = false;
+    let mut has_python = false;
+    let mut has_platform = false;
+
+    for f in files {
+        let low_name = f.name.to_ascii_lowercase();
+        let base = base_name_lower(&f.name);
+        let lang = f.lang.to_ascii_lowercase();
+
+        if lang == "md" || lang == "markdown" || low_name.ends_with(".md") {
+            continue;
+        }
+
+        let is_abap = matches!(
+            lang.as_str(),
+            "abap" | "ddls" | "asddls" | "bdef" | "asbdef" | "ddlx" | "dcls" | "srvd"
+        ) || low_name.ends_with(".abap")
+            || low_name.ends_with(".asddls")
+            || low_name.ends_with(".ddls")
+            || low_name.ends_with(".asbdef")
+            || low_name.ends_with(".bdef")
+            || low_name.ends_with(".asddlxs")
+            || low_name.ends_with(".asdcls")
+            || low_name.ends_with(".srvdsrv")
+            || (lang == "cds" && ABAP_CDS_RE.is_match(&f.content));
+
+        if is_abap {
+            has_abap = true;
+            continue;
+        }
+
+        let is_python = matches!(lang.as_str(), "py" | "python" | "ipynb" | "notebook")
+            || low_name.ends_with(".py")
+            || low_name.ends_with(".ipynb");
+        if is_python {
+            has_python = true;
+            continue;
+        }
+
+        let is_platform = PLATFORM_CONFIG_BASENAMES.contains(&base.as_str())
+            || matches!(
+                lang.as_str(),
+                "yaml" | "yml" | "sh" | "bash" | "console" | "shell"
+            )
+            || low_name.ends_with(".yaml")
+            || low_name.ends_with(".yml")
+            || low_name.ends_with(".sh")
+            || ((lang == "json" || low_name.ends_with(".json")) && base != "package.json");
+        if is_platform {
+            has_platform = true;
+            continue;
+        }
+
+        let is_cap = matches!(
+            lang.as_str(),
+            "cds" | "js" | "javascript" | "mjs" | "cjs" | "ts" | "typescript" | "csv"
+        ) || low_name.ends_with(".cds")
+            || low_name.ends_with(".js")
+            || low_name.ends_with(".mjs")
+            || low_name.ends_with(".cjs")
+            || low_name.ends_with(".ts")
+            || low_name.ends_with(".csv")
+            || base == "package.json";
+        if is_cap {
+            has_cap = true;
+        }
+    }
+
+    if (has_cap && has_platform) || (has_cap && has_python) || (has_python && has_platform) {
+        return "mesh";
+    }
+    if has_abap && (has_cap || has_python || has_platform) {
+        return "mesh";
+    }
+    if has_cap {
+        return "cap";
+    }
+    if has_python {
+        return "python";
+    }
+    if has_platform {
+        return "platform";
+    }
+    match explicit_mode {
+        Some("notebook") => "python",
+        Some("terminal") => "platform",
+        Some("repl") => "cap",
+        _ => "abap",
+    }
+}
+
+fn has_multiple_percent_cells(content: &str) -> bool {
+    let mut matches = PERCENT_CELL_RE.find_iter(content);
+    let Some(first) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some() {
+        return true;
+    }
+    first.start() > 0 && !content[..first.start()].trim().is_empty()
+}
+
+fn detect_playground_mode(
+    files: &[PlaygroundFileEntry],
+    runtime: &str,
+    explicit_mode: Option<&str>,
+) -> &'static str {
+    if let Some(m) = explicit_mode {
+        match m {
+            "standard" => return "standard",
+            "notebook" => return "notebook",
+            "terminal" => return "terminal",
+            "repl" => return "repl",
+            _ => {}
+        }
+    }
+
+    for f in files {
+        let low_name = f.name.to_ascii_lowercase();
+        let lang = f.lang.to_ascii_lowercase();
+        if low_name.ends_with(".ipynb") || lang == "ipynb" || lang == "notebook" {
+            return "notebook";
+        }
+    }
+
+    if runtime == "python" {
+        for f in files {
+            let low_name = f.name.to_ascii_lowercase();
+            let lang = f.lang.to_ascii_lowercase();
+            if (low_name.ends_with(".py") || lang == "py" || lang == "python")
+                && has_multiple_percent_cells(&f.content)
+            {
+                return "notebook";
+            }
+        }
+    }
+
+    "standard"
+}
+
+fn playground_files_to_json(files: &[PlaygroundFileEntry]) -> String {
+    let arr: Vec<serde_json::Value> = files
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "name": f.name,
+                "lang": f.lang,
+                "content": f.content,
+            })
+        })
+        .collect();
+    serde_json::to_string(&arr).unwrap_or_else(|_| "[]".into())
 }
 
 fn render_node(node: &DirectiveNode, ctx: &ExpandDirectivesContext) -> Result<String, ParserError> {
@@ -1661,22 +1961,65 @@ fn render_node(node: &DirectiveNode, ctx: &ExpandDirectivesContext) -> Result<St
             ))
         }
         "playground" => {
-            let files_json = extract_playground_files_json(node.body.as_deref().unwrap_or(""));
+            let explicit_runtime = node
+                .attrs
+                .get("runtime")
+                .map(|v| v.as_display_string().trim().to_ascii_lowercase());
+            let explicit_mode = node
+                .attrs
+                .get("mode")
+                .map(|v| v.as_display_string().trim().to_ascii_lowercase());
+            let files = extract_playground_files(
+                node.body.as_deref().unwrap_or(""),
+                explicit_runtime.as_deref(),
+            );
+            let runtime = detect_playground_runtime(
+                &files,
+                explicit_runtime.as_deref(),
+                explicit_mode.as_deref(),
+            );
+            let mode = detect_playground_mode(&files, runtime, explicit_mode.as_deref());
+            let files_json = playground_files_to_json(&files);
+
             let mut params = vec![("files", files_json)];
+            if runtime != "abap" || explicit_runtime.is_some() {
+                params.push(("runtime", runtime.to_string()));
+            }
+            if mode != "standard" {
+                params.push(("mode", mode.to_string()));
+            }
             if let Some(t) = node.attrs.get("title") {
-                let s = t.as_display_string();
-                if !s.trim().is_empty() {
+                let s = t.as_display_string().trim().to_string();
+                if !s.is_empty() {
                     params.push(("title", s));
                 }
             }
             if let Some(e) = node.attrs.get("entity") {
-                let s = e.as_display_string();
-                if !s.trim().is_empty() {
+                let s = e.as_display_string().trim().to_string();
+                if !s.is_empty() {
                     params.push(("entity", s));
                 }
             }
             if matches!(node.attrs.get("unit"), Some(AttrValue::Bool(true))) {
                 params.push(("unit", "true".to_string()));
+            }
+            if let Some(r) = node.attrs.get("request") {
+                let s = r.as_display_string().trim().to_string();
+                if !s.is_empty() {
+                    params.push(("request", s));
+                }
+            }
+            if let Some(c) = node.attrs.get("command") {
+                let s = c.as_display_string().trim().to_string();
+                if !s.is_empty() {
+                    params.push(("command", s));
+                }
+            }
+            if let Some(p) = node.attrs.get("persona") {
+                let s = p.as_display_string().trim().to_string();
+                if !s.is_empty() {
+                    params.push(("persona", s));
+                }
             }
             Ok(build_shortcode(
                 "tut-playground",

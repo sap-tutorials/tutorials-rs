@@ -734,3 +734,120 @@ fn seo_llms_txt_and_llms_full_txt_contracts() {
     assert!(full.contains("Last updated: 2026-12-19\n"));
     assert!(!full.contains("private-tut"));
 }
+
+#[test]
+fn playground_abap_and_baip_platform_rendering_and_gfm_alerts() {
+    let md = r#"---
+parser: v2
+title: Interactive Playground Parity Test
+primary_tag: tutorial>tutorial
+tags:
+  - tutorial>beginner
+time: 15
+author_name: Thomas Jung
+author_profile: https://github.com/jung-thomas
+---
+
+# Interactive Playground Parity Test
+<!-- description --> Verify ABAP and BAIP playground rendering plus GFM RESULT/TROUBLESHOOT/HINT/SOLUTION alerts.
+
+---
+
+### Step 1: ABAP Playground after 4-backtick example {time=5m}
+
+````markdown
+:::playground{title="Literal Example Only"}
+```abap
+out->write( `literal` ).
+```
+:::
+````
+
+:::playground{title="Live ABAP" entity="/DMO/FLIGHT" unit=true}
+```abap [zcl_demo.abap]
+out->write( `Hello <ABAP>` ).
+```
+:::
+
+> [!RESULT]
+> Prints `Hello <ABAP>`.
+
+### Step 2: BAIP CAP, Notebook, Terminal, REPL, and Mesh {time=10m}
+
+:::playground{runtime="cap" title="Bookshop OData" request="GET /odata/v4/catalog/Books" persona="viewer"}
+```cds [db/schema.cds]
+entity Books { key ID : Integer; title : String; }
+```
+:::
+
+:::playground{mode="notebook"}
+```python [analysis.py]
+# %% [markdown]
+# ## Demo
+# %%
+print(42)
+```
+:::
+
+:::playground{mode="terminal" command="cf apps"}
+```sh [commands.sh]
+cf apps
+```
+:::
+
+:::playground{mode="repl"}
+```cds [db/schema.cds]
+entity Books { key ID : Integer; }
+```
+:::
+
+:::playground{runtime="mesh" request="GET /api/catalog/Books" persona="admin"}
+```json [xs-app.json]
+{"routes": []}
+```
+```cds [srv/service.cds]
+service CatalogService { entity Books { key ID : Integer; } }
+```
+:::
+
+> [!TROUBLESHOOT] Missing destination
+> Configure `cap-bookshop` in `xs-app.json`.
+
+> [!HINT]
+> Check the Persona selector.
+
+> [!SOLUTION+]
+> Switch Persona to `admin`.
+"#;
+
+    let opts = ComposeOptions {
+        slug: "playground-render-parity".into(),
+        channel: Channel::Prod,
+        ..Default::default()
+    };
+    let composed = compose_tutorial(md, None, &opts).unwrap();
+    let html = render_standalone_preview_html(&composed, &TutorialRenderOptions::default());
+
+    // Step 1: 4-backtick example stayed literal inside code block; live ABAP block rendered as data-abap-playground
+    assert!(html.contains(r#"<div class="tut-abap-playground" data-abap-playground data-title="Live ABAP" data-entity="/DMO/FLIGHT" data-unit="true">"#));
+    assert!(html.contains(r#"\u003cABAP>"#));
+    assert!(!html.contains("<p>:::playground"));
+
+    // Step 2: All 5 BAIP platform playgrounds rendered with data-platform-playground & exact default titles
+    assert_eq!(html.matches("data-platform-playground").count(), 5);
+    assert!(html.contains(r#"<div class="tut-platform-playground" data-platform-playground data-runtime="cap" data-title="Bookshop OData" data-request="GET /odata/v4/catalog/Books" data-persona="viewer">"#));
+    assert!(html.contains(r#"<div class="tut-platform-playground" data-platform-playground data-runtime="python" data-title="Python Notebook — SAP Business AI Platform" data-mode="notebook">"#));
+    assert!(html.contains(r#"<div class="tut-platform-playground" data-platform-playground data-runtime="platform" data-title="SAP Business AI Platform CLI Terminal" data-mode="terminal" data-command="cf apps">"#));
+    assert!(html.contains(r#"<div class="tut-platform-playground" data-platform-playground data-runtime="cap" data-title="SAP CAP Interactive REPL" data-mode="repl">"#));
+    assert!(html.contains(r#"<div class="tut-platform-playground" data-platform-playground data-runtime="mesh" data-title="SAP Business AI Platform Mesh Playground" data-request="GET /api/catalog/Books" data-persona="admin">"#));
+    assert!(html.contains(r#"class="tut-platform-playground-files""#));
+    assert!(html.contains(r#"class="tut-platform-playground__pre""#));
+
+    // GFM alerts: RESULT, TROUBLESHOOT, HINT, SOLUTION+
+    assert!(html.contains(r#"<aside class="alert alert-result" role="note"><p class="alert__title">You should see</p>"#));
+    assert!(html.contains(r#"<details class="alert alert-troubleshoot"><summary class="alert__summary">Missing destination</summary>"#));
+    assert!(html.contains(
+        r#"<details class="alert alert-hint"><summary class="alert__summary">Hint</summary>"#
+    ));
+    assert!(html.contains(r#"<details class="alert alert-solution" open><summary class="alert__summary">Solution</summary>"#));
+}

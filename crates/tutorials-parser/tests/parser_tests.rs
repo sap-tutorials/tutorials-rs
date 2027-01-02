@@ -1245,3 +1245,140 @@ const x = 1
         Err(ParserError::InvalidDirective(_))
     ));
 }
+
+#[test]
+fn playground_multi_runtime_modes_and_autodetection_parity() {
+    let ctx = ExpandDirectivesContext {
+        slug: "playground-parity".into(),
+        ..Default::default()
+    };
+
+    // 1. ABAP default omits runtime= and mode= for 100% backward compatibility
+    let abap_md = "\
+:::playground{title=\"CDS + ABAP SQL Live\" entity=\"ZI_Carrier\"}
+```cds [zi_carrier.ddls.asddls]
+define view entity ZI_Carrier as select from /dmo/carrier { key carrier_id as Id }
+```
+
+```abap [zcl_demo.abap]
+SELECT FROM ZI_Carrier FIELDS Id INTO TABLE @FINAL(rows).
+out->write( rows ).
+```
+:::
+";
+    let (abap_out, _) = expand_directives(abap_md, &ctx).unwrap();
+    assert!(abap_out.contains("{{% tut-playground files="));
+    assert!(abap_out.contains(r#"title="CDS + ABAP SQL Live""#));
+    assert!(abap_out.contains(r#"entity="ZI_Carrier""#));
+    assert!(!abap_out.contains("runtime="));
+    assert!(!abap_out.contains("mode="));
+
+    // 2. CAP auto-detection from CDS + JS + CSV with inferred filenames
+    let cap_md = "\
+:::playground{title=\"Bookshop OData V4\" request=\"GET /odata/v4/catalog/Books?$top=3\" persona=\"viewer\"}
+```cds
+namespace my.bookshop;
+entity Books { key ID : Integer; title : String; stock : Integer; }
+```
+
+```cds
+using { my.bookshop as db } from '../db/schema';
+service CatalogService {
+  @readonly entity Books as projection on db.Books;
+}
+```
+
+```js
+module.exports = (srv) => { srv.after('READ', 'Books', (rows) => rows); };
+```
+
+```csv
+ID,title,stock
+1,Clean Core with CAP,12
+```
+:::
+";
+    let (cap_out, _) = expand_directives(cap_md, &ctx).unwrap();
+    assert!(cap_out.contains(r#"runtime="cap""#));
+    assert!(cap_out.contains(r#"request="GET /odata/v4/catalog/Books?$top=3""#));
+    assert!(cap_out.contains(r#"persona="viewer""#));
+    assert!(cap_out.contains("db/schema.cds"));
+    assert!(cap_out.contains("srv/service.cds"));
+    assert!(cap_out.contains("srv/service.js"));
+    assert!(cap_out.contains("db/data/Books.csv"));
+
+    // 3. Python multi-cell `# %%` auto-detects runtime="python" & mode="notebook"
+    let nb_md = "\
+:::playground{title=\"Vector Notebook\"}
+```python [analysis.py]
+# %% [markdown]
+# ## Summary
+# %%
+rows = [10, 20]
+# %%
+print(sum(rows))
+```
+:::
+";
+    let (nb_out, _) = expand_directives(nb_md, &ctx).unwrap();
+    assert!(nb_out.contains(r#"runtime="python""#));
+    assert!(nb_out.contains(r#"mode="notebook""#));
+
+    // Explicit mode="standard" overrides multi-cell notebook detection
+    let nb_std = nb_md.replace(
+        r#"title="Vector Notebook""#,
+        r#"title="Vector Notebook" mode="standard""#,
+    );
+    let (nb_std_out, _) = expand_directives(&nb_std, &ctx).unwrap();
+    assert!(nb_std_out.contains(r#"runtime="python""#));
+    assert!(!nb_std_out.contains("mode="));
+
+    // 4. Platform CLI terminal mode
+    let term_md = "\
+:::playground{mode=\"terminal\" title=\"SAP Business AI Platform CLI\" command=\"cf apps\" persona=\"admin\"}
+```sh
+cf apps
+```
+:::
+";
+    let (term_out, _) = expand_directives(term_md, &ctx).unwrap();
+    assert!(term_out.contains(r#"runtime="platform""#));
+    assert!(term_out.contains(r#"mode="terminal""#));
+    assert!(term_out.contains(r#"command="cf apps""#));
+    assert!(term_out.contains("commands.sh"));
+
+    // 5. CAP REPL mode
+    let repl_md = "\
+:::playground{mode=\"repl\" title=\"CAP REPL\"}
+```cds [db/schema.cds]
+entity Books { key ID : Integer; title : String; }
+```
+:::
+";
+    let (repl_out, _) = expand_directives(repl_md, &ctx).unwrap();
+    assert!(repl_out.contains(r#"runtime="cap""#));
+    assert!(repl_out.contains(r#"mode="repl""#));
+
+    // 6. Mixed CAP + xs-app.json automatically upgrades to runtime="mesh"
+    let mesh_md = "\
+:::playground{title=\"Mesh Trace\" request=\"GET /api/catalog/Books\"}
+```cds [srv/service.cds]
+service CatalogService { entity Books { key ID : Integer; } }
+```
+
+```json [xs-app.json]
+{\"routes\": [{\"source\": \"^/api/(.*)$\", \"destination\": \"cap-bookshop\"}]}
+```
+:::
+";
+    let (mesh_out, _) = expand_directives(mesh_md, &ctx).unwrap();
+    assert!(mesh_out.contains(r#"runtime="mesh""#));
+    assert!(mesh_out.contains(r#"request="GET /api/catalog/Books""#));
+
+    // 7. Invalid runtime / mode rejected by schema validation
+    let bad_rt = ":::playground{runtime=\"cobol\"}\n```abap\nout->write( `x` ).\n```\n:::\n";
+    assert!(matches!(
+        expand_directives(bad_rt, &ctx),
+        Err(ParserError::InvalidDirective(_))
+    ));
+}
