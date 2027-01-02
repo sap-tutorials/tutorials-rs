@@ -1233,9 +1233,8 @@ static CAP_SERVICE_CDS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)(?:^|\n)\s*service\s+[A-Za-z_][A-Za-z0-9_.]*\s*(?:\(|\{|as\b)").unwrap()
 });
 
-static PLAYGROUND_FILE_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:file|title|name)=["']?([^"'\s\]]+)["']?"#).unwrap()
-});
+static PLAYGROUND_FILE_ATTR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(?:file|title|name)=["']?([^"'\s\]]+)["']?"#).unwrap());
 
 static PERCENT_CELL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*# %%(?:[ \t]|$)").unwrap());
@@ -1258,11 +1257,7 @@ fn base_name_lower(file_path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn pick_unique_name(
-    preferred: &str,
-    fallback: String,
-    used_names: &mut HashSet<String>,
-) -> String {
+fn pick_unique_name(preferred: &str, fallback: String, used_names: &mut HashSet<String>) -> String {
     if !used_names.contains(preferred) {
         used_names.insert(preferred.to_string());
         preferred.to_string()
@@ -1272,7 +1267,10 @@ fn pick_unique_name(
     }
 }
 
-fn extract_playground_files(body: &str, explicit_runtime: Option<&str>) -> Vec<PlaygroundFileEntry> {
+fn extract_playground_files(
+    body: &str,
+    explicit_runtime: Option<&str>,
+) -> Vec<PlaygroundFileEntry> {
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut files = Vec::new();
@@ -1380,21 +1378,17 @@ fn extract_playground_files(body: &str, explicit_runtime: Option<&str>) -> Vec<P
                 "yaml" | "yml" => {
                     pick_unique_name("mta.yaml", format!("config_{idx}.yaml"), &mut used_names)
                 }
-                "json" => pick_unique_name(
-                    "xs-app.json",
-                    format!("config_{idx}.json"),
-                    &mut used_names,
-                ),
+                "json" => {
+                    pick_unique_name("xs-app.json", format!("config_{idx}.json"), &mut used_names)
+                }
                 "csv" => pick_unique_name(
                     "db/data/Books.csv",
                     format!("db/data/data_{idx}.csv"),
                     &mut used_names,
                 ),
-                "sh" | "bash" | "console" | "shell" => pick_unique_name(
-                    "commands.sh",
-                    format!("commands_{idx}.sh"),
-                    &mut used_names,
-                ),
+                "sh" | "bash" | "console" | "shell" => {
+                    pick_unique_name("commands.sh", format!("commands_{idx}.sh"), &mut used_names)
+                }
                 _ => pick_unique_name("demo.abap", format!("part_{idx}.abap"), &mut used_names),
             };
         } else {
@@ -1967,12 +1961,14 @@ fn render_node(node: &DirectiveNode, ctx: &ExpandDirectivesContext) -> Result<St
             ))
         }
         "playground" => {
-            let explicit_runtime = node.attrs.get("runtime").map(|v| {
-                v.as_display_string().trim().to_ascii_lowercase()
-            });
-            let explicit_mode = node.attrs.get("mode").map(|v| {
-                v.as_display_string().trim().to_ascii_lowercase()
-            });
+            let explicit_runtime = node
+                .attrs
+                .get("runtime")
+                .map(|v| v.as_display_string().trim().to_ascii_lowercase());
+            let explicit_mode = node
+                .attrs
+                .get("mode")
+                .map(|v| v.as_display_string().trim().to_ascii_lowercase());
             let files = extract_playground_files(
                 node.body.as_deref().unwrap_or(""),
                 explicit_runtime.as_deref(),

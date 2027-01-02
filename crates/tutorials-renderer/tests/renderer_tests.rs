@@ -846,6 +846,8 @@ service CatalogService { entity Books { key ID : Integer; } }
     // GFM alerts: RESULT, TROUBLESHOOT, HINT, SOLUTION+
     assert!(html.contains(r#"<aside class="alert alert-result" role="note"><p class="alert__title">You should see</p>"#));
     assert!(html.contains(r#"<details class="alert alert-troubleshoot"><summary class="alert__summary">Missing destination</summary>"#));
-    assert!(html.contains(r#"<details class="alert alert-hint"><summary class="alert__summary">Hint</summary>"#));
+    assert!(html.contains(
+        r#"<details class="alert alert-hint"><summary class="alert__summary">Hint</summary>"#
+    ));
     assert!(html.contains(r#"<details class="alert alert-solution" open><summary class="alert__summary">Solution</summary>"#));
 }
