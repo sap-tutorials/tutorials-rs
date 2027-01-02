@@ -695,6 +695,13 @@ fn lookup_schema(name: &str) -> Option<&'static DirectiveSchema> {
     DIRECTIVE_SCHEMAS.iter().find(|s| s.name == name)
 }
 
+/// Returns the canonical list of all registered v2 directive names supported by
+/// this `tutorials-parser` build (used by `/health/ready` provenance and CI parity guards).
+#[must_use]
+pub fn registered_directive_names() -> Vec<&'static str> {
+    DIRECTIVE_SCHEMAS.iter().map(|s| s.name).collect()
+}
+
 fn validate_attrs(
     mut attrs: BTreeMap<String, AttrValue>,
     classes: &[String],

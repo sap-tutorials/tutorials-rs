@@ -968,3 +968,162 @@ async fn med_14_and_trs_05_pre_body_auth_never_polls_unauthenticated_stream_and_
     let decoded: String = serde_json::from_str(payload).unwrap();
     assert_eq!(decoded, malicious_vr);
 }
+
+#[tokio::test]
+async fn health_ready_reports_build_provenance_and_webhook_render_guard_fails_closed() {
+    let store = Arc::new(InMemoryPublishStore::default());
+    let s0 = store
+        .begin_session(BeginSessionInput {
+            trigger: "seed-shell".into(),
+            hugo_version: Some("0.145.0".into()),
+            expected_slug_count: 1,
+            initiator: "test".into(),
+        })
+        .await
+        .unwrap();
+    store
+        .append_batch(AppendBatchInput {
+            session_id: s0.session_id.clone(),
+            files: vec![FileEntry {
+                slug: "__shell__".into(),
+                gzipped_html: gzip(TEST_SHELL_V1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    store
+        .commit_session(CommitSessionInput {
+            session_id: s0.session_id,
+            allow_revert_slugs: vec![],
+            pipeline_token: None,
+            concept_phase_token: None,
+        })
+        .await
+        .unwrap();
+
+    let mock = MockServer::start().await;
+    let future_directive_md = "\
+---
+parser: v2
+title: Future Directive Tutorial
+primary_tag: tutorial>tutorial
+tags:
+  - tutorial>beginner
+time: 5
+author_name: Jane Doe
+author_profile: https://github.com/janedoe
+---
+
+# Future Directive Tutorial
+<!-- description --> Uses a brand-new container directive not yet ported to tutorials-rs.
+
+---
+
+### Step 1 {time=5m}
+
+:::future-widget{mode=\"live\"}
+Hello from a future directive.
+:::
+";
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/meta-tutorials/main/tutorials/future-directive/future-directive.md",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(future_directive_md))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap-tutorials/meta-tutorials/main/tutorials/future-directive/rules.vr",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&mock)
+        .await;
+
+    let mut state = test_state(store.clone(), Some(TEST_API_KEY), vec![]);
+    state.github_raw_base_url = mock.uri();
+    let router = build_router(state);
+
+    // 1. /health/ready exposes build provenance fields
+    let health_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/health/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health_json: Value =
+        serde_json::from_slice(&health_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(health_json["status"], "ok");
+    assert!(
+        health_json["version"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        health_json["releaseTag"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        health_json["buildSha"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        health_json["directiveCount"]
+            .as_u64()
+            .is_some_and(|n| n >= 20)
+    );
+
+    // 2. Webhook refuses zero-Hugo publish when an unexpanded block directive survives rendering
+    let payload = serde_json::to_vec(&json!({
+        "event_type": "tutorial-updated",
+        "client_payload": {
+            "repository": "sap-tutorials/meta-tutorials",
+            "ref": "refs/heads/main",
+            "sha": "deadbeef",
+            "actor": "jung-thomas",
+            "environment": "prod",
+            "slug": "future-directive"
+        }
+    }))
+    .unwrap();
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/content/webhook/tutorial-updated")
+                .header("authorization", format!("Bearer {TEST_API_KEY}"))
+                .header("content-type", "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let val: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        val["publishedVersion"].is_null(),
+        "render guard must refuse committing broken HTML to HANA: {val}"
+    );
+    assert_eq!(val["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(val["failed"][0]["stage"], "render-guard");
+    assert!(
+        val["failed"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains(":::future-widget")
+    );
+    // Manifest must remain at v1 (nothing committed for future-directive)
+    assert!(store.get_current_blob("future-directive").await.is_none());
+}

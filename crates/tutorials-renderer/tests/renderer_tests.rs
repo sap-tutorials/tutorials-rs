@@ -1,9 +1,10 @@
 use tutorials_parser::{Channel, ComposeOptions, compose_tutorial};
 use tutorials_renderer::{
     LlmsCategoryCount, LlmsIndexInput, LlmsTutorialEntry, SitemapEntry, SitemapKind,
-    TutorialRenderOptions, escape_html, extract_plain_body_text, generate_llms_full_txt,
-    generate_llms_txt, generate_sitemap_xml, render_standalone_preview_html, render_step_markdown,
-    render_tutorial_body, render_tutorial_full_doc,
+    TutorialRenderOptions, escape_html, extract_plain_body_text, find_unrendered_artifacts,
+    generate_llms_full_txt, generate_llms_txt, generate_sitemap_xml,
+    render_standalone_preview_html, render_step_markdown, render_tutorial_body,
+    render_tutorial_full_doc,
 };
 use tutorials_shell::{PageMeta, compute_body_hash, parse_shell, sha256_hex};
 use tutorials_step_slicer::slice_html_step;
@@ -850,4 +851,51 @@ service CatalogService { entity Books { key ID : Integer; } }
         r#"<details class="alert alert-hint"><summary class="alert__summary">Hint</summary>"#
     ));
     assert!(html.contains(r#"<details class="alert alert-solution" open><summary class="alert__summary">Solution</summary>"#));
+    assert!(
+        find_unrendered_artifacts(&html).is_empty(),
+        "valid playground/alert tutorial with literal 4-backtick examples must pass render guard cleanly"
+    );
+}
+
+#[test]
+fn find_unrendered_artifacts_catches_raw_directives_alerts_and_shortcodes_while_ignoring_code() {
+    // Literal examples inside <pre>, <code>, and <script> MUST NOT false-positive
+    let safe_html = r#"
+<pre><code>:::future-widget{a="1"}
+[!RESULT]
+{{% tut-future %}}</code></pre>
+<p>Inline <code>::future[arg]</code> and <code>[!TROUBLESHOOT]</code> are safe.</p>
+<script type="application/json">{"content":":::playground\n[!RESULT]"}</script>
+"#;
+    assert!(find_unrendered_artifacts(safe_html).is_empty());
+
+    // Raw unexpanded artifacts outside code/pre/script MUST be flagged
+    let broken_html = r#"
+<div class="step-content">
+<p>:::future-widget{mode="demo"}</p>
+<p>::future-leaf[label]</p>
+<blockquote>
+<p>[!RESULT]
+Expected output.</p>
+</blockquote>
+<p>{{% tut-future foo="bar" %}}</p>
+</div>
+"#;
+    let findings = find_unrendered_artifacts(broken_html);
+    assert!(
+        findings.iter().any(|f| f.contains(":::future-widget")),
+        "expected :::future-widget finding, got {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("::future-leaf[")),
+        "expected ::future-leaf finding, got {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("[!RESULT]")),
+        "expected [!RESULT] finding, got {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| f.contains("{{% tut-future")),
+        "expected tut-future shortcode finding, got {findings:?}"
+    );
 }
